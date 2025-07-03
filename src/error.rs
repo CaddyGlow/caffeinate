@@ -11,8 +11,8 @@ pub enum CaffeinateError {
     #[error("Configuration error: {message}")]
     Config { message: String },
     
-    // #[error("System tray error")]
-    // SystemTray(#[from] ksni::Error),
+    #[error("System tray error")]
+    SystemTray(#[from] ksni::Error),
     
     #[error("I/O error")]
     Io(#[from] std::io::Error),

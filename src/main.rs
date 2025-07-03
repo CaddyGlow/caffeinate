@@ -3,13 +3,12 @@ use anyhow::Context;
 
 mod config;
 mod wayland;
-// mod tray;
+mod minimal_tray;
 mod error;
 mod utils;
 
 use config::AppConfig;
-// use tray::SystemTray;
-// use ksni::blocking::TrayMethods;
+use minimal_tray::MinimalTray;
 
 #[derive(Parser)]
 #[command(name = "caffeinate")]
@@ -46,6 +45,10 @@ struct Cli {
     /// Verbose logging
     #[arg(short, long)]
     verbose: bool,
+
+    /// Run without system tray (background mode only)
+    #[arg(long)]
+    no_tray: bool,
 }
 
 #[derive(Subcommand)]
@@ -86,17 +89,42 @@ fn main() -> anyhow::Result<()> {
 
     log::info!("Starting Caffeinate...");
 
-    // Run as background service without system tray
-    let mut wayland_inhibitor = crate::wayland::WaylandInhibitor::new()
-        .context("Failed to initialize Wayland inhibitor")?;
-    
-    // Enable inhibitor by default
-    if let Ok(state) = wayland_inhibitor.toggle_inhibitor() {
-        log::info!("Wayland idle inhibitor is now {}", if state { "ACTIVE" } else { "INACTIVE" });
-        log::info!("Caffeinate is running in background mode. Use Ctrl+C or 'pkill caffeinate' to stop.");
+    if cli.no_tray {
+        // Run in background mode only
+        log::info!("Running in background mode (no system tray)");
+        let mut wayland_inhibitor = crate::wayland::WaylandInhibitor::new()
+            .context("Failed to initialize Wayland inhibitor")?;
+        
+        if let Ok(state) = wayland_inhibitor.toggle_inhibitor() {
+            log::info!("Wayland idle inhibitor is now {}", if state { "ACTIVE" } else { "INACTIVE" });
+            log::info!("Use Ctrl+C or 'pkill caffeinate' to stop.");
+        } else {
+            log::error!("Failed to activate Wayland idle inhibitor");
+            return Err(anyhow::anyhow!("Failed to activate idle inhibitor"));
+        }
     } else {
-        log::error!("Failed to activate Wayland idle inhibitor");
-        return Err(anyhow::anyhow!("Failed to activate idle inhibitor"));
+        // Try system tray implementation
+        match MinimalTray::new() {
+            Ok(tray) => {
+                log::info!("Caffeinate system tray created. Click to toggle.");
+                tray.spawn_tray().map_err(|e| anyhow::anyhow!("Tray error: {}", e))?;
+            }
+            Err(e) => {
+                log::warn!("Failed to create system tray ({}), falling back to background mode", e);
+                
+                // Fallback to background mode
+                let mut wayland_inhibitor = crate::wayland::WaylandInhibitor::new()
+                    .context("Failed to initialize Wayland inhibitor")?;
+                
+                if let Ok(state) = wayland_inhibitor.toggle_inhibitor() {
+                    log::info!("Wayland idle inhibitor is now {}", if state { "ACTIVE" } else { "INACTIVE" });
+                    log::info!("Caffeinate is running in background mode. Use Ctrl+C or 'pkill caffeinate' to stop.");
+                } else {
+                    log::error!("Failed to activate Wayland idle inhibitor");
+                    return Err(anyhow::anyhow!("Failed to activate idle inhibitor"));
+                }
+            }
+        }
     }
 
     // Graceful shutdown
