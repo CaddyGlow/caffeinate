@@ -2,19 +2,21 @@
 name = "caffeinate"
 version = "0.1.0"
 edition = "2024"
+license = "MIT"
+authors = ["Hugo Caron <hca443@gmail.com>"]
 
 [dependencies]
-clap = { version = "4.5.39", features = ["derive"] }
-dir = "0.1.2"
-dirs = "6.0.0"
-image = "0.25.6"
-ksni = "0.3.1"
-serde = { version = "1.0.219", features = ["derive"] }
-tao = "0.33.0"
-tokio = { version = "1.45.1", features = ["full"] }
-toml = "0.8.22"
-tray-icon = "0.20.1"
-wayland-client = "0.31.10"
-wayland-protocols = { version = "0.32.8", features = ["client", "unstable"] }
-wayland-protocols-wlr = "0.3.8"
-zbus = "5.7.1"
+wayland-client = "0.31"
+wayland-protocols = { version = "0.32", features = ["client", "unstable"] }
+# ksni = { version = "0.3", features = ["blocking"] }
+clap = { version = "4.5", features = ["derive"] }
+serde = { version = "1.0", features = ["derive"] }
+toml = "0.8"
+dirs = "6.0"
+tokio = { version = "1.45", features = ["macros", "rt", "signal", "time"] }
+zbus = "5.7"
+env_logger = "0.11"
+log = "0.4.27"
+anyhow = "1.0"
+thiserror = "2.0"
+ctrlc = "3.4"

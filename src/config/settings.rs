@@ -1,0 +1,89 @@
+use serde::{Deserialize, Serialize};
+use std::path::PathBuf;
+use crate::error::{CaffeinateError, Result};
+
+#[derive(Debug, Serialize, Deserialize, Clone)]
+pub struct AppConfig {
+    pub icons: IconConfig,
+    pub theme: ThemeConfig,
+    pub behavior: BehaviorConfig,
+}
+
+#[derive(Debug, Serialize, Deserialize, Clone)]
+pub struct IconConfig {
+    pub active: String,
+    pub inactive: String,
+    pub use_nerd_font: bool,
+    pub system_active: String,
+    pub system_inactive: String,
+}
+
+#[derive(Debug, Serialize, Deserialize, Clone)]
+pub struct ThemeConfig {
+    pub auto_detect: bool,
+    pub force_dark: bool,
+}
+
+#[derive(Debug, Serialize, Deserialize, Clone)]
+pub struct BehaviorConfig {
+    pub auto_disable_timeout: u64,
+    pub show_notifications: bool,
+}
+
+impl Default for AppConfig {
+    fn default() -> Self {
+        Self {
+            icons: IconConfig {
+                active: "󰅶".into(),
+                inactive: "󰅷".into(),
+                use_nerd_font: true,
+                system_active: "caffeine-cup-full".into(),
+                system_inactive: "caffeine-cup-empty".into(),
+            },
+            theme: ThemeConfig {
+                auto_detect: true,
+                force_dark: false,
+            },
+            behavior: BehaviorConfig {
+                auto_disable_timeout: 0,
+                show_notifications: true,
+            },
+        }
+    }
+}
+
+impl AppConfig {
+    pub fn load() -> Result<Self> {
+        let config_path = Self::config_path()?;
+        
+        if config_path.exists() {
+            let content = std::fs::read_to_string(&config_path)?;
+            let config = toml::from_str(&content)?;
+            Ok(config)
+        } else {
+            let default_config = Self::default();
+            default_config.save()?;
+            Ok(default_config)
+        }
+    }
+    
+    pub fn save(&self) -> Result<()> {
+        let config_path = Self::config_path()?;
+        std::fs::create_dir_all(config_path.parent().unwrap())?;
+        
+        let toml_string = toml::to_string_pretty(self)
+            .map_err(|e| CaffeinateError::Config { 
+                message: format!("Failed to serialize config: {}", e) 
+            })?;
+        std::fs::write(&config_path, toml_string)?;
+        Ok(())
+    }
+    
+    fn config_path() -> Result<PathBuf> {
+        dirs::config_dir()
+            .ok_or_else(|| CaffeinateError::Config { 
+                message: "Could not find config directory".into() 
+            })
+            .map(|dir| dir.join("caffeinate").join("config.toml"))
+    }
+}
