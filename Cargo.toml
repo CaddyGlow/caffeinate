@@ -15,8 +15,9 @@ serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 toml = "0.8"
 dirs = "6.0"
-tokio = { version = "1.45", features = ["macros", "rt", "signal", "time", "sync", "process"] }
+tokio = { version = "1.45", features = ["macros", "rt", "signal", "time", "sync", "process", "fs"] }
 zbus = { version = "5.7", features = ["blocking-api"] }
+notify = { version = "6.1", default-features = false, features = ["macos_kqueue"] }
 env_logger = "0.11"
 log = "0.4.27"
 anyhow = "1.0"

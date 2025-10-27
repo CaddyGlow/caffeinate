@@ -83,7 +83,42 @@ impl TrayClient {
             Self::start_signal_listener(ui_state.clone(), inner.clone(), client).await;
         }
 
-        Ok(Self { ui_state, inner })
+        let tray = Self { ui_state, inner };
+
+        // Start config watcher
+        tray.start_config_watcher();
+
+        Ok(tray)
+    }
+
+    fn start_config_watcher(&self) {
+        let ui_state = self.ui_state.clone();
+        let inner = self.inner.clone();
+
+        match crate::config::spawn_config_watcher() {
+            Ok(mut config_rx) => {
+                log::info!("Config file watcher started");
+                tokio::spawn(async move {
+                    while let Some(new_config) = config_rx.recv().await {
+                        log::info!("Config file changed, reloading tray configuration");
+
+                        {
+                            let mut ui = ui_state.write();
+                            ui.config = new_config;
+                        }
+
+                        // Refresh tray icon and menu
+                        if let Some(handle) = Self::current_tray_handle(inner.clone()).await {
+                            Self::refresh_tray_icon(handle).await;
+                        }
+                    }
+                });
+            }
+            Err(e) => {
+                log::warn!("Failed to start config watcher: {}", e);
+                log::warn!("Config changes will not be automatically reloaded");
+            }
+        }
     }
 
     async fn start_signal_listener(

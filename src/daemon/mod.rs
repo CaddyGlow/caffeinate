@@ -60,6 +60,19 @@ pub async fn run_daemon_with_shutdown(
     let mut sigterm = signal(SignalKind::terminate())?;
     let mut sigint = signal(SignalKind::interrupt())?;
 
+    // Spawn config watcher
+    let mut config_rx = match crate::config::spawn_config_watcher() {
+        Ok(rx) => {
+            log::info!("Config file watcher started");
+            Some(rx)
+        }
+        Err(e) => {
+            log::warn!("Failed to start config watcher: {}", e);
+            log::warn!("Config changes will not be automatically reloaded");
+            None
+        }
+    };
+
     // Spawn D-Bus service (handles timeout and state change events internally)
     let mut dbus_handle = tokio::spawn({
         let state = state.clone();
@@ -143,6 +156,19 @@ pub async fn run_daemon_with_shutdown(
             } => {
                 log::info!("Received shutdown signal from parent");
                 "parent_shutdown"
+            }
+            Some(new_config) = async {
+                if let Some(ref mut rx) = config_rx {
+                    rx.recv().await
+                } else {
+                    None
+                }
+            } => {
+                log::info!("Config file changed, reloading configuration");
+                if let Err(e) = state.reload_config(new_config).await {
+                    log::error!("Failed to reload config: {}", e);
+                }
+                continue;
             }
         };
 

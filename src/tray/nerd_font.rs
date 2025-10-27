@@ -15,6 +15,12 @@ const DEFAULT_FAMILIES: &[&str] = &[
     "JetBrainsMono Nerd Font",
     "JetBrains Mono Nerd Font",
     "Hack Nerd Font Mono",
+    // Fallback to regular fonts for letters/emojis
+    "monospace",
+    "sans-serif",
+    "DejaVu Sans Mono",
+    "Liberation Mono",
+    "Noto Sans Mono",
 ];
 
 static FONT_CACHE: Lazy<Mutex<HashMap<String, Option<Arc<Font>>>>> =
@@ -25,7 +31,7 @@ pub fn render_glyph_pixmaps(
     is_dark: bool,
     family_override: Option<&str>,
 ) -> Option<Vec<ksni::Icon>> {
-    let font = get_font(family_override)?;
+    let font = get_font_for_glyph(glyph, family_override)?;
     let sizes = [128usize, 64, 48, 32, 24, 16];
 
     let mut icons = Vec::new();
@@ -36,6 +42,45 @@ pub fn render_glyph_pixmaps(
     }
 
     if icons.is_empty() { None } else { Some(icons) }
+}
+
+fn get_font_for_glyph(glyph: char, family_override: Option<&str>) -> Option<Arc<Font>> {
+    // If a specific family is requested, try that first
+    if let Some(family) = family_override {
+        if let Some(font) = get_font(Some(family)) {
+            // Check if this font can render the glyph
+            if can_render_glyph(&font, glyph) {
+                return Some(font);
+            }
+            debug!("Font '{}' cannot render glyph '{}', trying fallbacks", family, glyph);
+        }
+    }
+
+    // Try default families in order until we find one that can render this glyph
+    for family in DEFAULT_FAMILIES {
+        if let Some(font) = get_font(Some(family)) {
+            if can_render_glyph(&font, glyph) {
+                debug!("Using font '{}' for glyph '{}'", family, glyph);
+                return Some(font);
+            }
+        }
+    }
+
+    // Last resort: try the default font loading without filtering
+    if let Some(font) = get_font(None) {
+        if can_render_glyph(&font, glyph) {
+            return Some(font);
+        }
+    }
+
+    warn!("Could not find any font that can render glyph '{}'", glyph);
+    None
+}
+
+fn can_render_glyph(font: &Font, glyph: char) -> bool {
+    // Try to rasterize at a small size to check if the glyph exists
+    let (metrics, _) = font.rasterize(glyph, 16.0);
+    metrics.width > 0 && metrics.height > 0
 }
 
 fn get_font(family_override: Option<&str>) -> Option<Arc<Font>> {

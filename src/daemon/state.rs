@@ -194,6 +194,31 @@ impl DaemonState {
         Ok(())
     }
 
+    /// Reload configuration from a new AppConfig
+    /// This is used when the config file changes on disk
+    pub async fn reload_config(&self, new_config: AppConfig) -> Result<()> {
+        let old_timeout = {
+            let mut config = self.config.write().await;
+            let old_timeout = config.behavior.auto_disable_timeout;
+            *config = new_config;
+            old_timeout
+        };
+
+        let new_timeout = self.get_timeout().await;
+
+        log::info!("Configuration reloaded from file");
+
+        // If timeout changed and currently active, restart timeout
+        if old_timeout != new_timeout && self.is_active().await {
+            self.cancel_timeout().await;
+            if new_timeout > 0 {
+                self.start_timeout().await;
+            }
+        }
+
+        Ok(())
+    }
+
     /// Start the auto-disable timeout
     async fn start_timeout(&self) {
         let timeout_minutes = self.get_timeout().await;
