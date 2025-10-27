@@ -51,59 +51,9 @@ impl ksni::Tray for MinimalTray {
         format!("caffeinate-{}", std::process::id())
     }
 
-    fn icon_name(&self) -> String {
-        let is_active = self.is_active.lock().map(|guard| *guard).unwrap_or(false);
-        if is_active {
-            "caffeine-on".to_string()
-        } else {
-            "caffeine-off".to_string()
-        }
-    }
-
-    fn title(&self) -> String {
-        let is_active = self.is_active.lock().map(|guard| *guard).unwrap_or(false);
-        if is_active {
-            "Caffeinate (Active)".to_string()
-        } else {
-            "Caffeinate (Inactive)".to_string()
-        }
-    }
-
     fn activate(&mut self, _x: i32, _y: i32) {
         if let Err(e) = self.toggle_caffeine() {
             log::error!("Error toggling caffeine: {}", e);
         }
-    }
-
-    fn menu(&self) -> Vec<ksni::MenuItem<Self>> {
-        use ksni::menu::*;
-        
-        let is_active = self.is_active.lock().map(|guard| *guard).unwrap_or(false);
-        let toggle_text = if is_active { "Disable" } else { "Enable" };
-        let status_text = if is_active { "Status: Active" } else { "Status: Inactive" };
-        
-        vec![
-            StandardItem {
-                label: status_text.to_string(),
-                enabled: false,
-                ..Default::default()
-            }.into(),
-            MenuItem::Separator,
-            StandardItem {
-                label: toggle_text.to_string(),
-                activate: Box::new(|this: &mut Self| {
-                    if let Err(e) = this.toggle_caffeine() {
-                        log::error!("Error toggling caffeine: {}", e);
-                    }
-                }),
-                ..Default::default()
-            }.into(),
-            MenuItem::Separator,
-            StandardItem {
-                label: "Quit".to_string(),
-                activate: Box::new(|_| std::process::exit(0)),
-                ..Default::default()
-            }.into(),
-        ]
     }
 }

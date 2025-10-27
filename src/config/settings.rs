@@ -34,11 +34,11 @@ impl Default for AppConfig {
     fn default() -> Self {
         Self {
             icons: IconConfig {
-                active: "󰅶".into(),
-                inactive: "󰅷".into(),
-                use_nerd_font: true,
-                system_active: "caffeine-cup-full".into(),
-                system_inactive: "caffeine-cup-empty".into(),
+                active: "☕".into(),
+                inactive: "💤".into(),
+                use_nerd_font: false,
+                system_active: "caffeine-on".into(),
+                system_inactive: "caffeine-off".into(),
             },
             theme: ThemeConfig {
                 auto_detect: true,
