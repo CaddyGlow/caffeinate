@@ -1,0 +1,23 @@
+[Unit]
+Description=Caffeinate Wayland Idle Inhibitor Daemon
+Documentation=https://github.com/hugocxl/caffeinate
+After=graphical-session.target
+PartOf=graphical-session.target
+
+[Service]
+Type=dbus
+BusName=org.caffeinate.Daemon
+ExecStart=%h/.cargo/bin/caffeinate daemon
+Restart=on-failure
+RestartSec=5s
+
+# Logging
+StandardOutput=journal
+StandardError=journal
+
+# Security
+PrivateTmp=yes
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=default.target

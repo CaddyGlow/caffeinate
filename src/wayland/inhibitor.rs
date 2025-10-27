@@ -64,7 +64,7 @@ impl WaylandInhibitor {
         }
     }
 
-    fn enable_inhibitor(&mut self) -> Result<()> {
+    pub fn enable_inhibitor(&mut self) -> Result<()> {
         let (manager, compositor) = match (
             &self.app_data.idle_inhibit_manager,
             &self.app_data.compositor,
@@ -81,7 +81,7 @@ impl WaylandInhibitor {
         Ok(())
     }
 
-    fn disable_inhibitor(&mut self) {
+    pub fn disable_inhibitor(&mut self) {
         if let Some(inhibitor) = self.app_data.inhibitor.take() {
             inhibitor.destroy();
         }

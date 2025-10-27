@@ -1,4 +1,4 @@
-use ksni::blocking::TrayMethods;
+use ksni::TrayMethods;
 use std::sync::{Arc, Mutex};
 use crate::wayland::WaylandInhibitor;
 use crate::config::AppConfig;
@@ -21,13 +21,16 @@ impl MinimalTray {
         })
     }
 
-    pub fn spawn_tray(self) -> Result<(), ksni::Error> {
-        self.spawn()?;
-        
-        // Keep the thread alive
-        loop {
-            std::thread::park();
-        }
+    pub async fn spawn_tray(self) -> crate::error::Result<()> {
+        let _handle = self.spawn().await.map_err(|e| {
+            crate::error::CaffeinateError::Config {
+                message: format!("Failed to spawn tray: {}", e),
+            }
+        })?;
+
+        // Keep the handle alive by holding it and waiting indefinitely
+        std::future::pending::<()>().await;
+        Ok(())
     }
 
     fn toggle_caffeine(&self) -> crate::error::Result<()> {

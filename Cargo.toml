@@ -8,13 +8,13 @@ authors = ["Hugo Caron <hca443@gmail.com>"]
 [dependencies]
 wayland-client = "0.31"
 wayland-protocols = { version = "0.32", features = ["client", "unstable"] }
-ksni = { version = "0.3", features = ["blocking"] }
+ksni = "0.3"
 clap = { version = "4.5", features = ["derive"] }
 serde = { version = "1.0", features = ["derive"] }
 toml = "0.8"
 dirs = "6.0"
-tokio = { version = "1.45", features = ["macros", "rt", "signal", "time"] }
-zbus = "5.7"
+tokio = { version = "1.45", features = ["macros", "rt", "signal", "time", "sync"] }
+zbus = { version = "5.7", features = ["blocking-api"] }
 env_logger = "0.11"
 log = "0.4.27"
 anyhow = "1.0"

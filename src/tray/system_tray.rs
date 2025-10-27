@@ -1,5 +1,4 @@
-use ksni::blocking::TrayMethods;
-use ksni::Tray;
+use ksni::{Tray, TrayMethods};
 use std::sync::{Arc, Mutex};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
@@ -29,13 +28,16 @@ impl SystemTray {
         })
     }
 
-    pub fn spawn_tray(self) -> std::result::Result<(), ksni::Error> {
-        self.spawn()?;
+    pub async fn spawn_tray(self) -> Result<()> {
+        let _handle = self.spawn().await.map_err(|e| {
+            crate::error::CaffeinateError::Config {
+                message: format!("Failed to spawn tray: {}", e),
+            }
+        })?;
 
-        // Keep the thread alive
-        loop {
-            std::thread::park();
-        }
+        // Keep the handle alive by holding it and waiting indefinitely
+        std::future::pending::<()>().await;
+        Ok(())
     }
 
     pub fn toggle_caffeine(&mut self) -> Result<()> {
