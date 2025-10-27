@@ -3,6 +3,7 @@ pub mod config;
 pub mod daemon;
 pub mod error;
 pub mod protocol;
+pub mod systemd;
 pub mod tray;
 pub mod utils;
 pub mod waybar;

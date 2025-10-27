@@ -65,6 +65,19 @@ enum Commands {
     /// CLI commands to control the daemon
     #[command(subcommand)]
     Cli(client::cli::CliCommand),
+    /// Systemd user service management
+    #[command(subcommand)]
+    Systemd(SystemdCommand),
+}
+
+#[derive(Subcommand)]
+enum SystemdCommand {
+    /// Install and enable the systemd user service
+    Install,
+    /// Stop, disable, and remove the systemd user service
+    Uninstall,
+    /// Show the status of the systemd service
+    Status,
 }
 
 #[tokio::main(flavor = "current_thread")]
@@ -118,6 +131,11 @@ async fn main() -> anyhow::Result<()> {
         Some(Commands::Cli(cli_cmd)) => client::cli::run_cli(cli_cmd)
             .await
             .context("CLI command failed"),
+        Some(Commands::Systemd(systemd_cmd)) => match systemd_cmd {
+            SystemdCommand::Install => caffeinate::systemd::install(),
+            SystemdCommand::Uninstall => caffeinate::systemd::uninstall(),
+            SystemdCommand::Status => caffeinate::systemd::status(),
+        },
         None => {
             // Default: run tray client with daemon
             let mut config = AppConfig::load().context("Failed to load configuration")?;

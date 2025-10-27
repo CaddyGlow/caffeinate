@@ -4,34 +4,35 @@ mod state;
 
 use crate::config::AppConfig;
 use crate::error::Result;
+use crate::wayland::HotkeyControl;
 use dbus_service::start_dbus_service;
 use state::DaemonState;
+use std::future::pending;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 use tokio::signal::unix::{SignalKind, signal};
-use tokio::sync::oneshot;
+use tokio::sync::{oneshot, oneshot::Receiver};
 use tokio::task::JoinHandle;
 
 struct HotkeyHandles {
-    running: Arc<AtomicBool>,
+    control: HotkeyControl,
     listener_task: JoinHandle<()>,
-    toggle_task: Option<JoinHandle<()>>,
+    toggle_task: JoinHandle<()>,
+    toggle_done: Option<Receiver<()>>,
 }
 
 impl HotkeyHandles {
-    fn stop(&self) {
-        self.running.store(false, Ordering::Relaxed);
-    }
-
     async fn shutdown(mut self, abort_toggle: bool) {
-        self.stop();
+        self.control.stop();
 
-        if let Some(handle) = self.toggle_task.take() {
-            if abort_toggle {
-                handle.abort();
-            }
-            let _ = handle.await;
+        if abort_toggle {
+            self.toggle_task.abort();
         }
+
+        if let Some(rx) = self.toggle_done.take() {
+            let _ = rx.await;
+        }
+
+        let _ = self.toggle_task.await;
 
         self.listener_task.abort();
         let _ = self.listener_task.await;
@@ -73,7 +74,8 @@ pub async fn run_daemon_with_shutdown(
     let mut hotkey_handle = if config.hotkey.enabled {
         log::info!("Global hotkey is enabled");
         match crate::wayland::spawn_hotkey_listener(config.hotkey.clone()).await {
-            Ok((running_flag, listener_task, mut toggle_rx)) => {
+            Ok((control, listener_task, mut toggle_rx)) => {
+                let (toggle_done_tx, toggle_done_rx) = oneshot::channel();
                 let state = state.clone();
                 let toggle_task = tokio::spawn(async move {
                     while toggle_rx.recv().await.is_some() {
@@ -82,11 +84,14 @@ pub async fn run_daemon_with_shutdown(
                             log::error!("Failed to toggle inhibitor: {}", e);
                         }
                     }
+
+                    let _ = toggle_done_tx.send(());
                 });
                 Some(HotkeyHandles {
-                    running: running_flag,
+                    control,
                     listener_task,
-                    toggle_task: Some(toggle_task),
+                    toggle_task,
+                    toggle_done: Some(toggle_done_rx),
                 })
             }
             Err(e) => {
@@ -103,46 +108,54 @@ pub async fn run_daemon_with_shutdown(
     log::info!("Caffeinate daemon is running");
 
     // Wait for shutdown signal
-    let shutdown_reason = tokio::select! {
-        _ = sigterm.recv() => {
-            log::info!("Received SIGTERM");
-            "sigterm"
-        }
-        _ = sigint.recv() => {
-            log::info!("Received SIGINT");
-            "sigint"
-        }
-        _ = &mut dbus_handle => {
-            log::error!("D-Bus service terminated unexpectedly");
-            "dbus_terminated"
-        }
-        Some(_) = async {
-            match &mut hotkey_handle {
-                Some(handles) => {
-                    handles.stop();
-                    if let Some(task) = handles.toggle_task.take() {
-                        let _ = task.await;
-                        Some(())
+    let shutdown_reason = loop {
+        let reason = tokio::select! {
+            _ = sigterm.recv() => {
+                log::info!("Received SIGTERM");
+                "sigterm"
+            }
+            _ = sigint.recv() => {
+                log::info!("Received SIGINT");
+                "sigint"
+            }
+            _ = &mut dbus_handle => {
+                log::error!("D-Bus service terminated unexpectedly");
+                "dbus_terminated"
+            }
+            _ = async {
+                if let Some(handles) = &mut hotkey_handle {
+                    if let Some(rx) = handles.toggle_done.as_mut() {
+                        let _ = rx.await;
                     } else {
-                        None
+                        pending::<()>().await;
                     }
+                } else {
+                    pending::<()>().await;
                 }
-                None => None,
+            } => "hotkey_terminated",
+            _ = async {
+                if let Some(ref mut rx) = shutdown_rx {
+                    let _ = rx.await;
+                } else {
+                    // If no shutdown receiver, wait forever
+                    std::future::pending::<()>().await;
+                }
+            } => {
+                log::info!("Received shutdown signal from parent");
+                "parent_shutdown"
             }
-        } => {
-            log::error!("Hotkey listener terminated unexpectedly");
-            "hotkey_terminated"
-        }
-        _ = async {
-            if let Some(ref mut rx) = shutdown_rx {
-                let _ = rx.await;
-            } else {
-                // If no shutdown receiver, wait forever
-                std::future::pending::<()>().await;
+        };
+
+        if reason == "hotkey_terminated" {
+            if let Some(handles) = hotkey_handle.take() {
+                handles.shutdown(false).await;
             }
-        } => {
-            log::info!("Received shutdown signal from parent");
-            "parent_shutdown"
+            log::warn!(
+                "Hotkey listener terminated unexpectedly; continuing without global hotkey support"
+            );
+            continue;
+        } else {
+            break reason;
         }
     };
 

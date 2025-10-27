@@ -1,10 +1,11 @@
 use crate::config::settings::HotkeyConfig;
 use crate::error::{CaffeinateError, Result};
+use rustix::event::{PollFd, PollFlags, poll};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use tokio::sync::mpsc;
 use wayland_client::protocol::wl_registry;
-use wayland_client::{Connection, Dispatch, QueueHandle};
+use wayland_client::{Connection, Dispatch, EventQueue, QueueHandle};
 use wayland_protocols_hyprland::global_shortcuts::v1::client::{
     hyprland_global_shortcut_v1::{Event as ShortcutEvent, HyprlandGlobalShortcutV1},
     hyprland_global_shortcuts_manager_v1::HyprlandGlobalShortcutsManagerV1,
@@ -13,9 +14,25 @@ use wayland_protocols_hyprland::global_shortcuts::v1::client::{
 pub struct HotkeyListener {
     #[allow(dead_code)] // Connection must be kept alive for Wayland session
     connection: Connection,
+    event_queue: EventQueue<AppData>,
     app_data: AppData,
     #[allow(dead_code)] // Shortcut handle must be kept alive
     shortcut: Option<HyprlandGlobalShortcutV1>,
+}
+
+#[derive(Clone)]
+pub struct HotkeyControl {
+    running: Arc<AtomicBool>,
+}
+
+impl HotkeyControl {
+    pub fn stop(&self) {
+        self.running.store(false, Ordering::Relaxed);
+    }
+
+    pub fn is_running(&self) -> bool {
+        self.running.load(Ordering::Relaxed)
+    }
 }
 
 #[derive(Debug)]
@@ -81,23 +98,12 @@ impl HotkeyListener {
         Ok((
             Self {
                 connection,
+                event_queue,
                 app_data,
                 shortcut: Some(shortcut),
             },
             toggle_rx,
         ))
-    }
-
-    /// Process pending Wayland events
-    /// This should be called regularly to handle shortcut events
-    pub fn process_events(&mut self) -> Result<()> {
-        let mut event_queue = self.connection.new_event_queue();
-        event_queue
-            .dispatch_pending(&mut self.app_data)
-            .map_err(|e| CaffeinateError::Config {
-                message: format!("Failed to process events: {}", e),
-            })?;
-        Ok(())
     }
 
     /// Run the event loop in a blocking manner
@@ -193,25 +199,91 @@ impl Dispatch<HyprlandGlobalShortcutV1, ()> for AppData {
 pub async fn spawn_hotkey_listener(
     config: HotkeyConfig,
 ) -> Result<(
-    Arc<AtomicBool>,
+    HotkeyControl,
     tokio::task::JoinHandle<()>,
     mpsc::UnboundedReceiver<()>,
 )> {
     let (mut listener, toggle_rx) = HotkeyListener::new(&config)?;
 
     let running = Arc::new(AtomicBool::new(true));
-    let running_handle = running.clone();
+    let control = HotkeyControl {
+        running: running.clone(),
+    };
 
-    // Spawn a blocking task to process events periodically
+    let control_for_thread = control.clone();
+
     let handle = tokio::task::spawn_blocking(move || {
-        while running_handle.load(Ordering::Relaxed) {
-            if let Err(e) = listener.process_events() {
-                log::error!("Hotkey listener error: {}", e);
-                break;
+        'outer: loop {
+            if !control_for_thread.is_running() {
+                break 'outer;
             }
-            std::thread::sleep(std::time::Duration::from_millis(25));
+
+            match listener
+                .event_queue
+                .dispatch_pending(&mut listener.app_data)
+            {
+                Ok(count) if count > 0 => {
+                    log::trace!("Hotkey listener dispatched {count} pending events");
+                }
+                Ok(_) => {}
+                Err(e) => {
+                    log::error!("Hotkey listener error: {}", e);
+                    break 'outer;
+                }
+            }
+
+            if !control_for_thread.is_running() {
+                break 'outer;
+            }
+
+            if let Err(e) = listener.event_queue.flush() {
+                log::error!("Failed to flush hotkey queue: {}", e);
+                break 'outer;
+            }
+
+            let guard = match listener.event_queue.prepare_read() {
+                Some(g) => g,
+                None => continue,
+            };
+
+            let fd = guard.connection_fd();
+            let mut poll_buf = [PollFd::new(&fd, PollFlags::IN | PollFlags::ERR)];
+
+            loop {
+                if !control_for_thread.is_running() {
+                    drop(guard);
+                    break 'outer;
+                }
+
+                match poll(&mut poll_buf, 100) {
+                    Ok(0) => continue,
+                    Ok(_) => {
+                        match guard.read() {
+                            Ok(count) => {
+                                if count > 0 {
+                                    log::trace!(
+                                        "Hotkey listener read {count} events from the Wayland socket"
+                                    );
+                                }
+                            }
+                            Err(e) => {
+                                log::error!("Hotkey read error: {}", e);
+                                break 'outer;
+                            }
+                        }
+
+                        break;
+                    }
+                    Err(e) => {
+                        log::error!("Polling Wayland socket for hotkey listener failed: {}", e);
+                        break 'outer;
+                    }
+                }
+            }
         }
+
+        log::info!("Hotkey listener loop exited (running = false)");
     });
 
-    Ok((running, handle, toggle_rx))
+    Ok((control, handle, toggle_rx))
 }
