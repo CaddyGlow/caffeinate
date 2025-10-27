@@ -39,9 +39,13 @@ impl TrayClient {
         let state = Arc::new(RwLock::new(TrayState {
             is_active,
             config,
-            dbus_client,
+            dbus_client: dbus_client.clone(),
             connected,
         }));
+
+        // TODO: Add D-Bus signal subscriptions to stay synchronized with daemon state changes
+        // This requires handling zbus signal streams properly
+        // For now, the tray will sync state when user interactions occur
 
         Ok(Self { state })
     }
@@ -59,7 +63,7 @@ impl TrayClient {
     }
 
     async fn reconnect(&self) -> bool {
-        let mut state = self.state.write().unwrap();
+        let mut state = self.state.write().expect("Failed to acquire state lock");
 
         if state.connected {
             return true;
@@ -90,12 +94,22 @@ impl TrayClient {
             return Ok(());
         }
 
-        let mut state = self.state.write().unwrap();
+        // Get client without holding lock across await
+        let client = {
+            let state = self.state.read().expect("Failed to acquire state lock");
+            if !state.connected {
+                log::error!("Cannot toggle: daemon not connected");
+                return Ok(());
+            }
+            state.dbus_client.clone()
+        };
 
-        if let Some(ref client) = state.dbus_client {
+        if let Some(ref client) = client {
             match client.toggle().await {
                 Ok(new_state) => {
-                    state.is_active = new_state;
+                    let state = self.state.read().expect("Failed to acquire state lock");
+                    let mut state_mut = self.state.write().expect("Failed to acquire state lock");
+                    state_mut.is_active = new_state;
 
                     if new_state {
                         self.notify_enabled(&state);
@@ -105,6 +119,7 @@ impl TrayClient {
                 }
                 Err(e) => {
                     log::error!("Error toggling caffeine: {}", e);
+                    let mut state = self.state.write().expect("Failed to acquire state lock");
                     state.connected = false;
                     state.dbus_client = None;
                 }
@@ -142,7 +157,7 @@ impl TrayClient {
             return;
         }
 
-        let mut state = self.state.write().unwrap();
+        let mut state = self.state.write().expect("Failed to acquire state lock");
 
         if let Some(ref client) = state.dbus_client {
             if let Err(e) = client.set_timeout(minutes).await {
@@ -161,7 +176,7 @@ impl TrayClient {
         tokio::spawn(async move {
             // Check connection and get client (drop lock before await)
             let client = {
-                let s = state.read().unwrap();
+                let s = state.read().expect("Failed to acquire state lock");
                 if !s.connected {
                     log::error!("Cannot set timeout: daemon not running");
                     return;
@@ -173,11 +188,11 @@ impl TrayClient {
             if let Some(ref client) = client {
                 if let Err(e) = client.set_timeout(minutes).await {
                     log::error!("Failed to set timeout: {}", e);
-                    let mut s = state.write().unwrap();
+                    let mut s = state.write().expect("Failed to acquire state lock");
                     s.connected = false;
                     s.dbus_client = None;
                 } else {
-                    let mut s = state.write().unwrap();
+                    let mut s = state.write().expect("Failed to acquire state lock");
                     s.config.behavior.auto_disable_timeout = minutes;
                     log::info!("Timeout set to {} minutes", minutes);
                 }
@@ -186,7 +201,7 @@ impl TrayClient {
     }
 
     async fn get_timeout(&self) -> u64 {
-        let state = self.state.read().unwrap();
+        let state = self.state.read().expect("Failed to acquire state lock");
 
         if !state.connected {
             return state.config.behavior.auto_disable_timeout;
@@ -261,7 +276,7 @@ impl Tray for TrayClient {
     fn menu(&self) -> Vec<ksni::MenuItem<Self>> {
         use ksni::menu::*;
 
-        let state = self.state.read().unwrap();
+        let state = self.state.read().expect("Failed to acquire state lock");
 
         if !state.connected {
             return vec![
@@ -285,7 +300,7 @@ impl Tray for TrayClient {
                         tokio::spawn(async move {
                             // Check if already connected (drop lock before await)
                             let already_connected = {
-                                let s = state.read().unwrap();
+                                let s = state.read().expect("Failed to acquire state lock");
                                 s.connected
                             };
 
@@ -298,7 +313,7 @@ impl Tray for TrayClient {
                                     log::info!("Reconnected to Caffeinate daemon");
                                     let active = client.active().await.unwrap_or(false);
 
-                                    let mut s = state.write().unwrap();
+                                    let mut s = state.write().expect("Failed to acquire state lock");
                                     s.is_active = active;
                                     s.dbus_client = Some(client);
                                     s.connected = true;
@@ -361,7 +376,7 @@ impl Tray for TrayClient {
                     tokio::spawn(async move {
                         // Get client without holding lock across await
                         let client = {
-                            let s = state.read().unwrap();
+                            let s = state.read().expect("Failed to acquire state lock");
                             if !s.connected {
                                 return;
                             }
@@ -371,7 +386,7 @@ impl Tray for TrayClient {
                         if let Some(ref client) = client {
                             match client.toggle().await {
                                 Ok(new_state) => {
-                                    let mut s = state.write().unwrap();
+                                    let mut s = state.write().expect("Failed to acquire state lock");
                                     s.is_active = new_state;
                                     drop(s);
                                     if new_state {
@@ -382,7 +397,7 @@ impl Tray for TrayClient {
                                 }
                                 Err(e) => {
                                     log::error!("Error toggling caffeine: {}", e);
-                                    let mut s = state.write().unwrap();
+                                    let mut s = state.write().expect("Failed to acquire state lock");
                                     s.connected = false;
                                     s.dbus_client = None;
                                 }
@@ -485,7 +500,7 @@ impl Tray for TrayClient {
         tokio::spawn(async move {
             // Get client without holding lock across await
             let client = {
-                let s = state.read().unwrap();
+                let s = state.read().expect("Failed to acquire state lock");
                 if !s.connected {
                     log::warn!("Cannot toggle: daemon not connected");
                     return;
@@ -496,7 +511,7 @@ impl Tray for TrayClient {
             if let Some(ref client) = client {
                 match client.toggle().await {
                     Ok(new_state) => {
-                        let mut s = state.write().unwrap();
+                        let mut s = state.write().expect("Failed to acquire state lock");
                         s.is_active = new_state;
                         drop(s);
                         if new_state {
@@ -507,7 +522,7 @@ impl Tray for TrayClient {
                     }
                     Err(e) => {
                         log::error!("Error toggling caffeine: {}", e);
-                        let mut s = state.write().unwrap();
+                        let mut s = state.write().expect("Failed to acquire state lock");
                         s.connected = false;
                         s.dbus_client = None;
                     }

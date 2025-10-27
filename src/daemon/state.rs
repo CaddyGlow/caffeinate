@@ -6,7 +6,7 @@ use crate::config::AppConfig;
 use crate::error::Result;
 use crate::wayland::WaylandInhibitor;
 use std::time::Duration;
-use tokio::sync::{Mutex, RwLock};
+use tokio::sync::{mpsc, Mutex, RwLock};
 use tokio::time::sleep;
 
 /// Daemon state
@@ -22,19 +22,28 @@ pub struct DaemonState {
 
     /// Handle to cancel the timeout task
     timeout_handle: Mutex<Option<tokio::task::JoinHandle<()>>>,
+
+    /// Sender to notify when timeout should trigger (for proper async handling)
+    timeout_notifier: mpsc::UnboundedSender<()>,
 }
 
 impl DaemonState {
     /// Create a new daemon state
-    pub fn new(config: AppConfig) -> Result<Self> {
+    /// Returns (DaemonState, timeout_receiver) where timeout_receiver is used to handle timeout events
+    pub fn new(config: AppConfig) -> Result<(Self, mpsc::UnboundedReceiver<()>)> {
         let inhibitor = WaylandInhibitor::new()?;
+        let (timeout_tx, timeout_rx) = mpsc::unbounded_channel();
 
-        Ok(Self {
-            inhibitor: Mutex::new(inhibitor),
-            config: RwLock::new(config),
-            is_active: RwLock::new(false),
-            timeout_handle: Mutex::new(None),
-        })
+        Ok((
+            Self {
+                inhibitor: Mutex::new(inhibitor),
+                config: RwLock::new(config),
+                is_active: RwLock::new(false),
+                timeout_handle: Mutex::new(None),
+                timeout_notifier: timeout_tx,
+            },
+            timeout_rx,
+        ))
     }
 
     /// Enable the idle inhibitor
@@ -184,12 +193,13 @@ impl DaemonState {
         self.cancel_timeout().await;
 
         let timeout_duration = Duration::from_secs(timeout_minutes * 60);
+        let notifier = self.timeout_notifier.clone();
 
         let handle = tokio::spawn(async move {
             sleep(timeout_duration).await;
             log::info!("Auto-disable timeout triggered");
-            // Note: In a real implementation, we'd need to signal the main state to disable
-            // For now, the timeout is just cancelled and logged
+            // Notify the daemon to disable the inhibitor
+            let _ = notifier.send(());
         });
 
         *self.timeout_handle.lock().await = Some(handle);

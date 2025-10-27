@@ -15,17 +15,21 @@ pub async fn run_daemon(config: AppConfig) -> Result<()> {
     log::info!("Starting Caffeinate daemon...");
 
     // Create daemon state
-    let state = Arc::new(DaemonState::new(config)?);
+    let (state, timeout_rx) = DaemonState::new(config)?;
+    let state = Arc::new(state);
     let state_shutdown = state.clone();
 
     // Set up signal handlers for graceful shutdown
     let mut sigterm = signal(SignalKind::terminate())?;
     let mut sigint = signal(SignalKind::interrupt())?;
 
-    // Spawn D-Bus service
-    let dbus_handle = tokio::spawn(async move {
-        if let Err(e) = start_dbus_service(state).await {
-            log::error!("D-Bus service error: {}", e);
+    // Spawn D-Bus service (handles timeout events internally)
+    let dbus_handle = tokio::spawn({
+        let state = state.clone();
+        async move {
+            if let Err(e) = start_dbus_service(state, timeout_rx).await {
+                log::error!("D-Bus service error: {}", e);
+            }
         }
     });
 

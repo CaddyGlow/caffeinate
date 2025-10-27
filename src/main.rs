@@ -12,8 +12,6 @@ mod daemon;
 mod client;
 
 use config::AppConfig;
-use minimal_tray::MinimalTray;
-use tray::SystemTray;
 
 #[derive(Parser)]
 #[command(name = "caffeinate")]
@@ -27,7 +25,7 @@ struct Cli {
     #[arg(long)]
     dark: bool,
 
-    /// Force light theme  
+    /// Force light theme
     #[arg(long)]
     light: bool,
 
@@ -50,14 +48,6 @@ struct Cli {
     /// Verbose logging
     #[arg(short, long)]
     verbose: bool,
-
-    /// Run without system tray (background mode only)
-    #[arg(long)]
-    no_tray: bool,
-
-    /// Use minimal tray implementation (default: full-featured tray)
-    #[arg(long)]
-    minimal_tray: bool,
 }
 
 #[derive(Subcommand)]
@@ -67,14 +57,20 @@ enum Commands {
     /// Show current config
     ShowConfig,
     /// Run as daemon (background service)
-    Daemon,
+    Daemon {
+        /// Also start the tray client alongside the daemon
+        #[arg(long)]
+        with_tray: bool,
+    },
     /// Run system tray client (connects to daemon)
-    Tray,
+    Tray {
+        /// Also start the daemon if not running
+        #[arg(long)]
+        daemon: bool,
+    },
     /// CLI commands to control the daemon
     #[command(subcommand)]
     Cli(client::cli::CliCommand),
-    /// Run in standalone mode (monolithic, no daemon)
-    Standalone,
 }
 
 fn main() -> anyhow::Result<()> {
@@ -97,7 +93,7 @@ fn main() -> anyhow::Result<()> {
             println!("{:#?}", config);
             return Ok(());
         }
-        Some(Commands::Daemon) => {
+        Some(Commands::Daemon { with_tray }) => {
             let mut config = AppConfig::load().context("Failed to load configuration")?;
             apply_cli_overrides(&mut config, &cli);
 
@@ -108,13 +104,43 @@ fn main() -> anyhow::Result<()> {
                 .enable_all()
                 .build()?;
 
-            return runtime.block_on(async {
-                daemon::run_daemon(config)
-                    .await
-                    .context("Daemon failed")
-            });
+            if with_tray {
+                log::info!("Also starting tray client...");
+                return runtime.block_on(async {
+                    // Start daemon in background
+                    let daemon_config = config.clone();
+                    let _daemon_handle = tokio::spawn(async move {
+                        if let Err(e) = daemon::run_daemon(daemon_config).await {
+                            log::error!("Daemon error: {}", e);
+                        }
+                    });
+
+                    // Give daemon time to start
+                    tokio::time::sleep(tokio::time::Duration::from_millis(500)).await;
+
+                    // Start tray client
+                    match client::tray_client::TrayClient::new(config).await {
+                        Ok(tray) => {
+                            log::info!("Caffeinate tray client created. Click to toggle.");
+                            tray.run().await.context("Tray error")
+                        }
+                        Err(e) => {
+                            log::error!("Failed to create tray client: {}", e);
+                            Err(anyhow::anyhow!("Failed to create tray"))
+                        }
+                    }
+
+                    // Note: When tray exits, daemon task will be dropped
+                });
+            } else {
+                return runtime.block_on(async {
+                    daemon::run_daemon(config)
+                        .await
+                        .context("Daemon failed")
+                });
+            }
         }
-        Some(Commands::Tray) => {
+        Some(Commands::Tray { daemon: start_daemon }) => {
             let mut config = AppConfig::load().context("Failed to load configuration")?;
             apply_cli_overrides(&mut config, &cli);
 
@@ -125,18 +151,48 @@ fn main() -> anyhow::Result<()> {
                 .enable_all()
                 .build()?;
 
-            return runtime.block_on(async {
-                match client::tray_client::TrayClient::new(config).await {
-                    Ok(tray) => {
-                        log::info!("Caffeinate tray client created. Click to toggle.");
-                        tray.run().await.context("Tray error")
+            if start_daemon {
+                log::info!("Also starting daemon...");
+                return runtime.block_on(async {
+                    // Start daemon in background
+                    let daemon_config = config.clone();
+                    let _daemon_handle = tokio::spawn(async move {
+                        if let Err(e) = daemon::run_daemon(daemon_config).await {
+                            log::error!("Daemon error: {}", e);
+                        }
+                    });
+
+                    // Give daemon time to start
+                    tokio::time::sleep(tokio::time::Duration::from_millis(500)).await;
+
+                    // Start tray client
+                    match client::tray_client::TrayClient::new(config).await {
+                        Ok(tray) => {
+                            log::info!("Caffeinate tray client created. Click to toggle.");
+                            tray.run().await.context("Tray error")
+                        }
+                        Err(e) => {
+                            log::error!("Failed to create tray client: {}", e);
+                            Err(anyhow::anyhow!("Failed to create tray"))
+                        }
                     }
-                    Err(e) => {
-                        log::error!("Failed to create tray client: {}", e);
-                        Err(anyhow::anyhow!("Failed to create tray"))
+
+                    // Note: When tray exits, daemon task will be dropped
+                });
+            } else {
+                return runtime.block_on(async {
+                    match client::tray_client::TrayClient::new(config).await {
+                        Ok(tray) => {
+                            log::info!("Caffeinate tray client created. Click to toggle.");
+                            tray.run().await.context("Tray error")
+                        }
+                        Err(e) => {
+                            log::error!("Failed to create tray client: {}", e);
+                            Err(anyhow::anyhow!("Failed to create tray"))
+                        }
                     }
-                }
-            });
+                });
+            }
         }
         Some(Commands::Cli(cli_cmd)) => {
             // Run CLI command
@@ -150,22 +206,15 @@ fn main() -> anyhow::Result<()> {
                     .context("CLI command failed")
             });
         }
-        Some(Commands::Standalone) => {
-            // Run in standalone mode (backward compatibility)
-            let mut config = AppConfig::load().context("Failed to load configuration")?;
-            apply_cli_overrides(&mut config, &cli);
-
-            log::info!("Starting Caffeinate in standalone mode...");
-            return run_standalone(config, &cli);
-        }
         None => {
-            // Default: run tray client
+            // Default: run tray client with daemon
             let mut config = AppConfig::load().context("Failed to load configuration")?;
             apply_cli_overrides(&mut config, &cli);
 
-            log::info!("Starting Caffeinate tray client (default mode)...");
-            log::info!("To run as daemon: caffeinate daemon");
-            log::info!("For CLI control: caffeinate cli <command>");
+            log::info!("Starting Caffeinate (tray + daemon)...");
+            log::info!("Use 'caffeinate daemon' for daemon only");
+            log::info!("Use 'caffeinate tray' for tray only");
+            log::info!("Use 'caffeinate cli <command>' for CLI control");
 
             // Run tray with tokio runtime
             let runtime = tokio::runtime::Builder::new_current_thread()
@@ -173,6 +222,18 @@ fn main() -> anyhow::Result<()> {
                 .build()?;
 
             return runtime.block_on(async {
+                // Start daemon in background
+                let daemon_config = config.clone();
+                let _daemon_handle = tokio::spawn(async move {
+                    if let Err(e) = daemon::run_daemon(daemon_config).await {
+                        log::error!("Daemon error: {}", e);
+                    }
+                });
+
+                // Give daemon time to start
+                tokio::time::sleep(tokio::time::Duration::from_millis(500)).await;
+
+                // Start tray client
                 match client::tray_client::TrayClient::new(config).await {
                     Ok(tray) => {
                         log::info!("Caffeinate tray client created. Click to toggle.");
@@ -180,84 +241,13 @@ fn main() -> anyhow::Result<()> {
                     }
                     Err(e) => {
                         log::warn!("Failed to create tray client: {}", e);
-                        log::info!("Start the daemon with: caffeinate daemon");
+                        log::info!("To start daemon separately: caffeinate daemon");
                         Err(anyhow::anyhow!("Failed to create tray"))
                     }
                 }
             });
         }
     }
-}
-
-/// Run in standalone mode (monolithic, backward compatibility)
-fn run_standalone(config: AppConfig, cli: &Cli) -> anyhow::Result<()> {
-    // Run with tokio runtime
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()?;
-
-    runtime.block_on(async {
-        if cli.no_tray {
-            // Run in background mode only
-            log::info!("Running in background mode (no system tray)");
-            let mut wayland_inhibitor = crate::wayland::WaylandInhibitor::new()
-                .context("Failed to initialize Wayland inhibitor")?;
-
-            if let Ok(state) = wayland_inhibitor.toggle_inhibitor() {
-                log::info!("Wayland idle inhibitor is now {}", if state { "ACTIVE" } else { "INACTIVE" });
-                log::info!("Use Ctrl+C or 'pkill caffeinate' to stop.");
-            } else {
-                log::error!("Failed to activate Wayland idle inhibitor");
-                return Err(anyhow::anyhow!("Failed to activate idle inhibitor"));
-            }
-
-            // Keep running
-            std::future::pending::<()>().await;
-
-        } else if cli.minimal_tray {
-            // Use minimal tray implementation
-            log::info!("Using minimal tray implementation");
-            match MinimalTray::new(config.clone()) {
-                Ok(tray) => {
-                    log::info!("Caffeinate minimal tray created. Click to toggle.");
-                    tray.spawn_tray().await.map_err(|e| anyhow::anyhow!("Tray error: {}", e))?;
-                }
-                Err(e) => {
-                    log::error!("Failed to create minimal tray: {}", e);
-                    return Err(anyhow::anyhow!("Failed to create tray"));
-                }
-            }
-        } else {
-            // Use full-featured SystemTray (original standalone tray)
-            log::info!("Using full-featured system tray");
-            match SystemTray::new(config.clone()) {
-                Ok(tray) => {
-                    log::info!("Caffeinate system tray created. Click to toggle.");
-                    tray.spawn_tray().await.map_err(|e| anyhow::anyhow!("Tray error: {}", e))?;
-                }
-                Err(e) => {
-                    log::warn!("Failed to create system tray ({}), falling back to background mode", e);
-
-                    // Fallback to background mode
-                    let mut wayland_inhibitor = crate::wayland::WaylandInhibitor::new()
-                        .context("Failed to initialize Wayland inhibitor")?;
-
-                    if let Ok(state) = wayland_inhibitor.toggle_inhibitor() {
-                        log::info!("Wayland idle inhibitor is now {}", if state { "ACTIVE" } else { "INACTIVE" });
-                        log::info!("Caffeinate is running in background mode. Use Ctrl+C or 'pkill caffeinate' to stop.");
-
-                        // Keep running
-                        std::future::pending::<()>().await;
-                    } else {
-                        log::error!("Failed to activate Wayland idle inhibitor");
-                        return Err(anyhow::anyhow!("Failed to activate idle inhibitor"));
-                    }
-                }
-            }
-        }
-
-        Ok(())
-    })
 }
 
 fn apply_cli_overrides(config: &mut AppConfig, cli: &Cli) {

@@ -124,7 +124,10 @@ impl DbusService {
 }
 
 /// Start the D-Bus service
-pub async fn start_dbus_service(state: Arc<DaemonState>) -> zbus::Result<()> {
+pub async fn start_dbus_service(
+    state: Arc<DaemonState>,
+    mut timeout_rx: tokio::sync::mpsc::UnboundedReceiver<()>,
+) -> zbus::Result<()> {
     let connection = zbus::Connection::session().await?;
 
     // Request the service name to ensure single instance
@@ -149,6 +152,32 @@ pub async fn start_dbus_service(state: Arc<DaemonState>) -> zbus::Result<()> {
         .await?;
 
     log::info!("D-Bus service ready at {}", OBJECT_PATH);
+
+    // Get interface reference for emitting signals
+    let object_server = connection.object_server().clone();
+
+    // Spawn task to handle timeout events and emit signals
+    let state_timeout = state.clone();
+    tokio::spawn(async move {
+        while timeout_rx.recv().await.is_some() {
+            log::info!("Processing auto-disable timeout");
+
+            // Disable the inhibitor
+            if let Err(e) = state_timeout.disable().await {
+                log::error!("Failed to disable inhibitor on timeout: {}", e);
+                continue;
+            }
+
+            // Emit the timeout_triggered signal
+            let iface_ref = object_server.interface::<_, DbusService>(OBJECT_PATH).await;
+            if let Ok(iface) = iface_ref {
+                let signal_ctx = iface.signal_emitter();
+                if let Err(e) = DbusService::timeout_triggered(&signal_ctx).await {
+                    log::error!("Failed to emit timeout_triggered signal: {}", e);
+                }
+            }
+        }
+    });
 
     // Keep the connection alive
     std::future::pending::<()>().await;
