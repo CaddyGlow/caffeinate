@@ -1,12 +1,13 @@
 /// System tray client that communicates with the daemon via D-Bus (async version)
 
+use futures_util::StreamExt;
 use ksni::{Tray, TrayMethods};
 use std::sync::{Arc, RwLock};
 
 use crate::client::dbus_client::DbusClient;
 use crate::config::AppConfig;
 use crate::error::Result;
-use crate::tray::icons::create_icon;
+use crate::tray::icons::{create_icon, create_icon_size};
 use crate::utils::detect_dark_theme;
 
 pub struct TrayClient {
@@ -18,6 +19,8 @@ struct TrayState {
     config: AppConfig,
     dbus_client: Option<DbusClient>,
     connected: bool,
+    signal_task_handle: Option<tokio::task::JoinHandle<()>>,
+    tray_handle: Option<ksni::Handle<TrayClient>>,
 }
 
 impl TrayClient {
@@ -41,45 +44,177 @@ impl TrayClient {
             config,
             dbus_client: dbus_client.clone(),
             connected,
+            signal_task_handle: None,
+            tray_handle: None,
         }));
 
-        // TODO: Add D-Bus signal subscriptions to stay synchronized with daemon state changes
-        // This requires handling zbus signal streams properly
-        // For now, the tray will sync state when user interactions occur
+        // Start signal listener if connected
+        if connected {
+            if let Some(ref client) = dbus_client {
+                Self::start_signal_listener(state.clone(), client.clone()).await;
+            }
+        }
 
         Ok(Self { state })
     }
 
+    /// Start listening to D-Bus signals from the daemon
+    async fn start_signal_listener(state: Arc<RwLock<TrayState>>, client: DbusClient) {
+        // Subscribe to signals using the proxy directly
+        let proxy = client.proxy();
+
+        let state_changed_stream = match proxy.receive_state_changed().await {
+            Ok(stream) => stream,
+            Err(e) => {
+                log::error!("Failed to subscribe to state_changed signal: {}", e);
+                return;
+            }
+        };
+
+        let timeout_triggered_stream = match proxy.receive_timeout_triggered().await {
+            Ok(stream) => stream,
+            Err(e) => {
+                log::error!("Failed to subscribe to timeout_triggered signal: {}", e);
+                return;
+            }
+        };
+
+        log::info!("Subscribed to daemon signals");
+
+        // Clone state for the spawn closure
+        let state_clone = state.clone();
+
+        // Spawn background task to listen to signals
+        let handle = tokio::spawn(async move {
+            let mut state_stream = state_changed_stream;
+            let mut timeout_stream = timeout_triggered_stream;
+
+            loop {
+                tokio::select! {
+                    Some(signal) = state_stream.next() => {
+                        // Extract the active parameter from the signal
+                        match signal.args() {
+                            Ok(args) => {
+                                log::info!("Received state_changed signal: active={}", args.active);
+
+                                // Update the tray state
+                                if let Ok(mut s) = state_clone.write() {
+                                    s.is_active = args.active;
+                                    // Notify tray to refresh icon
+                                    if let Some(ref handle) = s.tray_handle {
+                                        let _ = handle.update(|_| {});
+                                    }
+                                }
+                            }
+                            Err(e) => {
+                                log::error!("Failed to parse state_changed signal: {}", e);
+                            }
+                        }
+                    }
+                    Some(_signal) = timeout_stream.next() => {
+                        log::info!("Received timeout_triggered signal");
+
+                        // Update state to inactive
+                        if let Ok(mut s) = state_clone.write() {
+                            s.is_active = false;
+                            if s.config.behavior.show_notifications {
+                                log::info!("Auto-disable timeout triggered - Caffeinate disabled");
+                            }
+                            // Notify tray to refresh icon
+                            if let Some(ref handle) = s.tray_handle {
+                                let _ = handle.update(|_| {});
+                            }
+                        }
+                    }
+                    else => {
+                        log::warn!("Signal streams ended, daemon may have disconnected");
+                        break;
+                    }
+                }
+            }
+
+            log::info!("Signal listener task exited");
+        });
+
+        // Store the handle
+        if let Ok(mut s) = state.write() {
+            // Abort any existing signal listener
+            if let Some(old_handle) = s.signal_task_handle.take() {
+                old_handle.abort();
+            }
+            s.signal_task_handle = Some(handle);
+        }
+    }
+
     pub async fn run(self) -> Result<()> {
-        let _handle = self.spawn().await.map_err(|e| {
+        let state_ref = self.state.clone();
+        let handle = self.spawn().await.map_err(|e| {
             crate::error::CaffeinateError::Config {
                 message: format!("Failed to spawn tray: {}", e),
             }
         })?;
 
-        // Keep the handle alive by holding it and waiting indefinitely
-        std::future::pending::<()>().await;
+        // Store the tray handle so we can update it when state changes
+        {
+            let mut state = state_ref.write().expect("Failed to acquire state lock");
+            state.tray_handle = Some(handle);
+        }
+
+        // Set up signal handlers for graceful shutdown
+        use tokio::signal::unix::{signal, SignalKind};
+        let mut sigterm = signal(SignalKind::terminate()).map_err(|e| {
+            crate::error::CaffeinateError::Config {
+                message: format!("Failed to set up SIGTERM handler: {}", e),
+            }
+        })?;
+        let mut sigint = signal(SignalKind::interrupt()).map_err(|e| {
+            crate::error::CaffeinateError::Config {
+                message: format!("Failed to set up SIGINT handler: {}", e),
+            }
+        })?;
+
+        // Wait for shutdown signal
+        tokio::select! {
+            _ = sigterm.recv() => {
+                log::info!("Tray client received SIGTERM");
+            }
+            _ = sigint.recv() => {
+                log::info!("Tray client received SIGINT");
+            }
+        }
+
+        log::info!("Tray client shutting down...");
         Ok(())
     }
 
     async fn reconnect(&self) -> bool {
-        let mut state = self.state.write().expect("Failed to acquire state lock");
-
-        if state.connected {
-            return true;
+        // Check if already connected without holding lock
+        {
+            let state = self.state.read().expect("Failed to acquire state lock");
+            if state.connected {
+                return true;
+            }
         }
 
+        // Try to reconnect
         match DbusClient::connect().await {
             Ok(client) => {
                 log::info!("Reconnected to Caffeinate daemon");
 
                 // Update state from daemon
-                if let Ok(active) = client.active().await {
+                let active = client.active().await.unwrap_or(false);
+
+                // Update state and store client
+                {
+                    let mut state = self.state.write().expect("Failed to acquire state lock");
                     state.is_active = active;
+                    state.dbus_client = Some(client.clone());
+                    state.connected = true;
                 }
 
-                state.dbus_client = Some(client);
-                state.connected = true;
+                // Restart signal subscriptions
+                Self::start_signal_listener(self.state.clone(), client).await;
+
                 true
             }
             Err(_) => {
@@ -267,10 +402,32 @@ impl Tray for TrayClient {
         "Caffeinate".into()
     }
 
+    fn icon_name(&self) -> String {
+        let state = self.state.read().expect("Failed to acquire state lock");
+        // Always use icon names now (testing with real icons)
+        if state.is_active {
+            state.config.icons.system_active.clone()
+        } else {
+            state.config.icons.system_inactive.clone()
+        }
+    }
+
     fn icon_pixmap(&self) -> Vec<ksni::Icon> {
-        // Note: This is a blocking method, so we return a default icon
-        // The actual state updates happen in menu()
-        vec![create_icon(false, false)]
+        let state = self.state.read().expect("Failed to acquire state lock");
+        if state.config.icons.use_nerd_font {
+            vec![] // Use icon_name instead
+        } else {
+            let is_dark = Self::get_is_dark_theme(&state);
+            // Provide multiple sizes - system tray will pick the best one
+            vec![
+                create_icon(state.is_active, is_dark),  // 128x128
+                create_icon_size(state.is_active, is_dark, 64),
+                create_icon_size(state.is_active, is_dark, 48),
+                create_icon_size(state.is_active, is_dark, 32),
+                create_icon_size(state.is_active, is_dark, 24),
+                create_icon_size(state.is_active, is_dark, 16),
+            ]
+        }
     }
 
     fn menu(&self) -> Vec<ksni::MenuItem<Self>> {
@@ -313,10 +470,15 @@ impl Tray for TrayClient {
                                     log::info!("Reconnected to Caffeinate daemon");
                                     let active = client.active().await.unwrap_or(false);
 
-                                    let mut s = state.write().expect("Failed to acquire state lock");
-                                    s.is_active = active;
-                                    s.dbus_client = Some(client);
-                                    s.connected = true;
+                                    {
+                                        let mut s = state.write().expect("Failed to acquire state lock");
+                                        s.is_active = active;
+                                        s.dbus_client = Some(client.clone());
+                                        s.connected = true;
+                                    }
+
+                                    // Restart signal subscriptions
+                                    TrayClient::start_signal_listener(state, client).await;
                                 }
                                 Err(_) => {}
                             }
@@ -388,6 +550,10 @@ impl Tray for TrayClient {
                                 Ok(new_state) => {
                                     let mut s = state.write().expect("Failed to acquire state lock");
                                     s.is_active = new_state;
+                                    // Notify tray to refresh icon
+                                    if let Some(ref handle) = s.tray_handle {
+                                        let _ = handle.update(|_| {});
+                                    }
                                     drop(s);
                                     if new_state {
                                         log::info!("Caffeinate enabled - preventing idle/sleep");
@@ -513,6 +679,10 @@ impl Tray for TrayClient {
                     Ok(new_state) => {
                         let mut s = state.write().expect("Failed to acquire state lock");
                         s.is_active = new_state;
+                        // Notify tray to refresh icon
+                        if let Some(ref handle) = s.tray_handle {
+                            let _ = handle.update(|_| {});
+                        }
                         drop(s);
                         if new_state {
                             log::info!("Caffeinate enabled - preventing idle/sleep");

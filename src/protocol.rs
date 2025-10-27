@@ -100,7 +100,7 @@ pub trait CaffeinateDaemonProxy {
 
     /// Subscribe to state change signals
     #[zbus(signal)]
-    fn state_changed(&self) -> zbus::Result<()>;
+    fn state_changed(&self, active: bool) -> zbus::Result<()>;
 
     /// Subscribe to timeout triggered signals
     #[zbus(signal)]
