@@ -1,12 +1,11 @@
 /// Daemon state management
 ///
 /// Manages the Wayland inhibitor state, timeouts, and configuration.
-
 use crate::config::AppConfig;
 use crate::error::Result;
 use crate::wayland::WaylandInhibitor;
 use std::time::Duration;
-use tokio::sync::{mpsc, Mutex, RwLock};
+use tokio::sync::{Mutex, RwLock, mpsc};
 use tokio::time::sleep;
 
 /// Daemon state

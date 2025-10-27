@@ -1,6 +1,6 @@
+use crate::error::{CaffeinateError, Result};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
-use crate::error::{CaffeinateError, Result};
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
 pub struct AppConfig {
@@ -16,6 +16,8 @@ pub struct IconConfig {
     pub use_nerd_font: bool,
     pub system_active: String,
     pub system_inactive: String,
+    #[serde(default)]
+    pub nerd_font_family: Option<String>,
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
@@ -39,6 +41,7 @@ impl Default for AppConfig {
                 use_nerd_font: false,
                 system_active: "caffeine-on".into(),
                 system_inactive: "caffeine-off".into(),
+                nerd_font_family: None,
             },
             theme: ThemeConfig {
                 auto_detect: true,
@@ -55,7 +58,7 @@ impl Default for AppConfig {
 impl AppConfig {
     pub fn load() -> Result<Self> {
         let config_path = Self::config_path()?;
-        
+
         if config_path.exists() {
             let content = std::fs::read_to_string(&config_path)?;
             let config = toml::from_str(&content)?;
@@ -66,23 +69,22 @@ impl AppConfig {
             Ok(default_config)
         }
     }
-    
+
     pub fn save(&self) -> Result<()> {
         let config_path = Self::config_path()?;
         std::fs::create_dir_all(config_path.parent().unwrap())?;
-        
-        let toml_string = toml::to_string_pretty(self)
-            .map_err(|e| CaffeinateError::Config { 
-                message: format!("Failed to serialize config: {}", e) 
-            })?;
+
+        let toml_string = toml::to_string_pretty(self).map_err(|e| CaffeinateError::Config {
+            message: format!("Failed to serialize config: {}", e),
+        })?;
         std::fs::write(&config_path, toml_string)?;
         Ok(())
     }
-    
+
     fn config_path() -> Result<PathBuf> {
         dirs::config_dir()
-            .ok_or_else(|| CaffeinateError::Config { 
-                message: "Could not find config directory".into() 
+            .ok_or_else(|| CaffeinateError::Config {
+                message: "Could not find config directory".into(),
             })
             .map(|dir| dir.join("caffeinate").join("config.toml"))
     }

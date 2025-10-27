@@ -1,5 +1,4 @@
 /// D-Bus service implementation for the daemon
-
 use crate::daemon::state::DaemonState;
 use crate::protocol::{ConfigUpdate, DaemonStatus, OBJECT_PATH, SERVICE_NAME};
 use std::sync::Arc;
@@ -18,7 +17,10 @@ impl DbusService {
 
 #[interface(name = "org.caffeinate.Daemon")]
 impl DbusService {
-    async fn enable(&mut self, #[zbus(signal_context)] ctxt: SignalEmitter<'_>) -> zbus::fdo::Result<()> {
+    async fn enable(
+        &mut self,
+        #[zbus(signal_context)] ctxt: SignalEmitter<'_>,
+    ) -> zbus::fdo::Result<()> {
         let was_active = self.state.is_active().await;
 
         self.state
@@ -33,7 +35,10 @@ impl DbusService {
         Ok(())
     }
 
-    async fn disable(&mut self, #[zbus(signal_context)] ctxt: SignalEmitter<'_>) -> zbus::fdo::Result<()> {
+    async fn disable(
+        &mut self,
+        #[zbus(signal_context)] ctxt: SignalEmitter<'_>,
+    ) -> zbus::fdo::Result<()> {
         let was_active = self.state.is_active().await;
 
         self.state
@@ -48,12 +53,14 @@ impl DbusService {
         Ok(())
     }
 
-    async fn toggle(&mut self, #[zbus(signal_context)] ctxt: SignalEmitter<'_>) -> zbus::fdo::Result<bool> {
-        let new_state = self
-            .state
-            .toggle()
-            .await
-            .map_err(|e| zbus::fdo::Error::Failed(format!("Failed to toggle inhibitor: {}", e)))?;
+    async fn toggle(
+        &mut self,
+        #[zbus(signal_context)] ctxt: SignalEmitter<'_>,
+    ) -> zbus::fdo::Result<bool> {
+        let new_state =
+            self.state.toggle().await.map_err(|e| {
+                zbus::fdo::Error::Failed(format!("Failed to toggle inhibitor: {}", e))
+            })?;
 
         Self::state_changed(&ctxt, new_state).await?;
 
@@ -77,7 +84,11 @@ impl DbusService {
     }
 
     async fn update_config(&mut self, update: ConfigUpdate) -> zbus::fdo::Result<()> {
-        let timeout = if update.timeout > 0 { Some(update.timeout) } else { None };
+        let timeout = if update.timeout > 0 {
+            Some(update.timeout)
+        } else {
+            None
+        };
         let force_dark = match update.force_dark {
             1 => Some(false),
             2 => Some(true),
@@ -131,14 +142,11 @@ pub async fn start_dbus_service(
     let connection = zbus::Connection::session().await?;
 
     // Request the service name to ensure single instance
-    connection
-        .request_name(SERVICE_NAME)
-        .await
-        .map_err(|e| {
-            log::error!("Failed to request D-Bus name '{}': {}", SERVICE_NAME, e);
-            log::error!("Another instance of caffeinate daemon may already be running");
-            e
-        })?;
+    connection.request_name(SERVICE_NAME).await.map_err(|e| {
+        log::error!("Failed to request D-Bus name '{}': {}", SERVICE_NAME, e);
+        log::error!("Another instance of caffeinate daemon may already be running");
+        e
+    })?;
 
     log::info!("Registered D-Bus service: {}", SERVICE_NAME);
 
@@ -146,10 +154,7 @@ pub async fn start_dbus_service(
     let service = DbusService::new(state.clone());
 
     // Register the interface
-    connection
-        .object_server()
-        .at(OBJECT_PATH, service)
-        .await?;
+    connection.object_server().at(OBJECT_PATH, service).await?;
 
     log::info!("D-Bus service ready at {}", OBJECT_PATH);
 

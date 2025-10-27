@@ -1,5 +1,4 @@
 /// Caffeinate daemon - manages Wayland inhibitor and exposes D-Bus API
-
 mod dbus_service;
 mod state;
 
@@ -8,7 +7,7 @@ use crate::error::Result;
 use dbus_service::start_dbus_service;
 use state::DaemonState;
 use std::sync::Arc;
-use tokio::signal::unix::{signal, SignalKind};
+use tokio::signal::unix::{SignalKind, signal};
 
 /// Run the daemon
 pub async fn run_daemon(config: AppConfig) -> Result<()> {

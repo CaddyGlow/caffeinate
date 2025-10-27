@@ -1,11 +1,11 @@
 use ksni::{Tray, TrayMethods};
-use std::sync::{Arc, Mutex};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use crate::config::AppConfig;
 use crate::error::Result;
-use crate::tray::icons::create_icon;
+use crate::tray::icons::generate_tray_icons;
 use crate::utils::detect_dark_theme;
 use crate::wayland::WaylandInhibitor;
 
@@ -29,11 +29,12 @@ impl SystemTray {
     }
 
     pub async fn spawn_tray(self) -> Result<()> {
-        let _handle = self.spawn().await.map_err(|e| {
-            crate::error::CaffeinateError::Config {
+        let _handle = self
+            .spawn()
+            .await
+            .map_err(|e| crate::error::CaffeinateError::Config {
                 message: format!("Failed to spawn tray: {}", e),
-            }
-        })?;
+            })?;
 
         // Keep the handle alive by holding it and waiting indefinitely
         std::future::pending::<()>().await;
@@ -156,15 +157,29 @@ impl SystemTray {
     fn prompt_custom_timeout() -> Option<u64> {
         // Try different dialog tools in order of preference
         let dialogs = [
-            ("zenity", vec!["--entry", "--title=Set Timeout", "--text=Enter timeout in minutes (0 for no timeout):", "--entry-text=30"]),
-            ("kdialog", vec!["--title", "Set Timeout", "--inputbox", "Enter timeout in minutes (0 for no timeout):", "30"]),
+            (
+                "zenity",
+                vec![
+                    "--entry",
+                    "--title=Set Timeout",
+                    "--text=Enter timeout in minutes (0 for no timeout):",
+                    "--entry-text=30",
+                ],
+            ),
+            (
+                "kdialog",
+                vec![
+                    "--title",
+                    "Set Timeout",
+                    "--inputbox",
+                    "Enter timeout in minutes (0 for no timeout):",
+                    "30",
+                ],
+            ),
         ];
 
         for (cmd, args) in &dialogs {
-            if let Ok(output) = std::process::Command::new(cmd)
-                .args(args)
-                .output()
-            {
+            if let Ok(output) = std::process::Command::new(cmd).args(args).output() {
                 if output.status.success() {
                     let input = String::from_utf8_lossy(&output.stdout).trim().to_string();
                     if let Ok(minutes) = input.parse::<u64>() {
@@ -194,7 +209,7 @@ impl Tray for SystemTray {
 
     fn icon_pixmap(&self) -> Vec<ksni::Icon> {
         let is_dark = self.get_is_dark_theme();
-        vec![create_icon(self.is_active, is_dark)]
+        generate_tray_icons(&self.config.icons, self.is_active, is_dark)
     }
 
     fn menu(&self) -> Vec<ksni::MenuItem<Self>> {
@@ -216,12 +231,14 @@ impl Tray for SystemTray {
                 },
                 enabled: false,
                 ..Default::default()
-            }.into(),
+            }
+            .into(),
             StandardItem {
                 label: timeout_label,
                 enabled: false,
                 ..Default::default()
-            }.into(),
+            }
+            .into(),
             MenuItem::Separator,
             StandardItem {
                 label: if self.is_active {
@@ -235,7 +252,8 @@ impl Tray for SystemTray {
                     }
                 }),
                 ..Default::default()
-            }.into(),
+            }
+            .into(),
             MenuItem::Separator,
             SubMenu {
                 label: "Set Timeout".into(),
@@ -247,7 +265,8 @@ impl Tray for SystemTray {
                             this.set_timeout(0);
                         }),
                         ..Default::default()
-                    }.into(),
+                    }
+                    .into(),
                     CheckmarkItem {
                         label: "15 minutes".into(),
                         checked: current_timeout == 15,
@@ -255,7 +274,8 @@ impl Tray for SystemTray {
                             this.set_timeout(15);
                         }),
                         ..Default::default()
-                    }.into(),
+                    }
+                    .into(),
                     CheckmarkItem {
                         label: "30 minutes".into(),
                         checked: current_timeout == 30,
@@ -263,7 +283,8 @@ impl Tray for SystemTray {
                             this.set_timeout(30);
                         }),
                         ..Default::default()
-                    }.into(),
+                    }
+                    .into(),
                     CheckmarkItem {
                         label: "1 hour".into(),
                         checked: current_timeout == 60,
@@ -271,7 +292,8 @@ impl Tray for SystemTray {
                             this.set_timeout(60);
                         }),
                         ..Default::default()
-                    }.into(),
+                    }
+                    .into(),
                     CheckmarkItem {
                         label: "2 hours".into(),
                         checked: current_timeout == 120,
@@ -279,7 +301,8 @@ impl Tray for SystemTray {
                             this.set_timeout(120);
                         }),
                         ..Default::default()
-                    }.into(),
+                    }
+                    .into(),
                     CheckmarkItem {
                         label: "4 hours".into(),
                         checked: current_timeout == 240,
@@ -287,7 +310,8 @@ impl Tray for SystemTray {
                             this.set_timeout(240);
                         }),
                         ..Default::default()
-                    }.into(),
+                    }
+                    .into(),
                     MenuItem::Separator,
                     StandardItem {
                         label: "Custom...".into(),
@@ -297,10 +321,12 @@ impl Tray for SystemTray {
                             }
                         }),
                         ..Default::default()
-                    }.into(),
+                    }
+                    .into(),
                 ],
                 ..Default::default()
-            }.into(),
+            }
+            .into(),
             MenuItem::Separator,
             StandardItem {
                 label: "Quit".into(),
@@ -309,7 +335,8 @@ impl Tray for SystemTray {
                     std::process::exit(0);
                 }),
                 ..Default::default()
-            }.into(),
+            }
+            .into(),
         ]
     }
 

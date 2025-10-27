@@ -1,15 +1,15 @@
-use clap::{Parser, Subcommand};
 use anyhow::Context;
+use clap::{Parser, Subcommand};
 
-mod config;
-mod wayland;
-mod minimal_tray;
-mod tray;
-mod error;
-mod utils;
-mod protocol;
-mod daemon;
 mod client;
+mod config;
+mod daemon;
+mod error;
+mod minimal_tray;
+mod protocol;
+mod tray;
+mod utils;
+mod wayland;
 
 use config::AppConfig;
 
@@ -78,8 +78,7 @@ fn main() -> anyhow::Result<()> {
 
     // Initialize logging
     let log_level = if cli.verbose { "debug" } else { "info" };
-    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or(log_level))
-        .init();
+    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or(log_level)).init();
 
     match cli.command {
         Some(Commands::InitConfig) => {
@@ -133,14 +132,13 @@ fn main() -> anyhow::Result<()> {
                     // Note: When tray exits, daemon task will be dropped
                 });
             } else {
-                return runtime.block_on(async {
-                    daemon::run_daemon(config)
-                        .await
-                        .context("Daemon failed")
-                });
+                return runtime
+                    .block_on(async { daemon::run_daemon(config).await.context("Daemon failed") });
             }
         }
-        Some(Commands::Tray { daemon: start_daemon }) => {
+        Some(Commands::Tray {
+            daemon: start_daemon,
+        }) => {
             let mut config = AppConfig::load().context("Failed to load configuration")?;
             apply_cli_overrides(&mut config, &cli);
 

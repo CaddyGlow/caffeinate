@@ -1,9 +1,9 @@
+use crate::config::AppConfig;
+use crate::tray::icons::generate_tray_icons;
+use crate::utils::detect_dark_theme;
+use crate::wayland::WaylandInhibitor;
 use ksni::TrayMethods;
 use std::sync::{Arc, Mutex};
-use crate::wayland::WaylandInhibitor;
-use crate::config::AppConfig;
-use crate::tray::icons::create_icon;
-use crate::utils::detect_dark_theme;
 
 pub struct MinimalTray {
     wayland_handle: Arc<Mutex<Option<WaylandInhibitor>>>,
@@ -22,11 +22,12 @@ impl MinimalTray {
     }
 
     pub async fn spawn_tray(self) -> crate::error::Result<()> {
-        let _handle = self.spawn().await.map_err(|e| {
-            crate::error::CaffeinateError::Config {
+        let _handle = self
+            .spawn()
+            .await
+            .map_err(|e| crate::error::CaffeinateError::Config {
                 message: format!("Failed to spawn tray: {}", e),
-            }
-        })?;
+            })?;
 
         // Keep the handle alive by holding it and waiting indefinitely
         std::future::pending::<()>().await;
@@ -34,18 +35,22 @@ impl MinimalTray {
     }
 
     fn toggle_caffeine(&self) -> crate::error::Result<()> {
-        let mut wayland_guard = self.wayland_handle
-            .lock()
-            .map_err(|_| crate::error::CaffeinateError::Config {
-                message: "Failed to acquire wayland mutex".into(),
-            })?;
+        let mut wayland_guard =
+            self.wayland_handle
+                .lock()
+                .map_err(|_| crate::error::CaffeinateError::Config {
+                    message: "Failed to acquire wayland mutex".into(),
+                })?;
 
         if let Some(ref mut inhibitor) = wayland_guard.as_mut() {
             let new_state = inhibitor.toggle_inhibitor()?;
             if let Ok(mut active) = self.is_active.lock() {
                 *active = new_state;
             }
-            log::info!("Caffeinate is now {}", if new_state { "ACTIVE" } else { "INACTIVE" });
+            log::info!(
+                "Caffeinate is now {}",
+                if new_state { "ACTIVE" } else { "INACTIVE" }
+            );
         }
         Ok(())
     }
@@ -80,15 +85,29 @@ impl MinimalTray {
     fn prompt_custom_timeout() -> Option<u64> {
         // Try different dialog tools in order of preference
         let dialogs = [
-            ("zenity", vec!["--entry", "--title=Set Timeout", "--text=Enter timeout in minutes (0 for no timeout):", "--entry-text=30"]),
-            ("kdialog", vec!["--title", "Set Timeout", "--inputbox", "Enter timeout in minutes (0 for no timeout):", "30"]),
+            (
+                "zenity",
+                vec![
+                    "--entry",
+                    "--title=Set Timeout",
+                    "--text=Enter timeout in minutes (0 for no timeout):",
+                    "--entry-text=30",
+                ],
+            ),
+            (
+                "kdialog",
+                vec![
+                    "--title",
+                    "Set Timeout",
+                    "--inputbox",
+                    "Enter timeout in minutes (0 for no timeout):",
+                    "30",
+                ],
+            ),
         ];
 
         for (cmd, args) in &dialogs {
-            if let Ok(output) = std::process::Command::new(cmd)
-                .args(args)
-                .output()
-            {
+            if let Ok(output) = std::process::Command::new(cmd).args(args).output() {
                 if output.status.success() {
                     let input = String::from_utf8_lossy(&output.stdout).trim().to_string();
                     if let Ok(minutes) = input.parse::<u64>() {
@@ -119,7 +138,7 @@ impl ksni::Tray for MinimalTray {
     fn icon_pixmap(&self) -> Vec<ksni::Icon> {
         let is_dark = self.get_is_dark_theme();
         let is_active = self.get_is_active();
-        vec![create_icon(is_active, is_dark)]
+        generate_tray_icons(&self.config.icons, is_active, is_dark)
     }
 
     fn menu(&self) -> Vec<ksni::MenuItem<Self>> {
@@ -142,12 +161,14 @@ impl ksni::Tray for MinimalTray {
                 },
                 enabled: false,
                 ..Default::default()
-            }.into(),
+            }
+            .into(),
             StandardItem {
                 label: timeout_label,
                 enabled: false,
                 ..Default::default()
-            }.into(),
+            }
+            .into(),
             MenuItem::Separator,
             StandardItem {
                 label: if is_active {
@@ -161,7 +182,8 @@ impl ksni::Tray for MinimalTray {
                     }
                 }),
                 ..Default::default()
-            }.into(),
+            }
+            .into(),
             MenuItem::Separator,
             SubMenu {
                 label: "Set Timeout".into(),
@@ -173,7 +195,8 @@ impl ksni::Tray for MinimalTray {
                             this.set_timeout(0);
                         }),
                         ..Default::default()
-                    }.into(),
+                    }
+                    .into(),
                     CheckmarkItem {
                         label: "15 minutes".into(),
                         checked: current_timeout == 15,
@@ -181,7 +204,8 @@ impl ksni::Tray for MinimalTray {
                             this.set_timeout(15);
                         }),
                         ..Default::default()
-                    }.into(),
+                    }
+                    .into(),
                     CheckmarkItem {
                         label: "30 minutes".into(),
                         checked: current_timeout == 30,
@@ -189,7 +213,8 @@ impl ksni::Tray for MinimalTray {
                             this.set_timeout(30);
                         }),
                         ..Default::default()
-                    }.into(),
+                    }
+                    .into(),
                     CheckmarkItem {
                         label: "1 hour".into(),
                         checked: current_timeout == 60,
@@ -197,7 +222,8 @@ impl ksni::Tray for MinimalTray {
                             this.set_timeout(60);
                         }),
                         ..Default::default()
-                    }.into(),
+                    }
+                    .into(),
                     CheckmarkItem {
                         label: "2 hours".into(),
                         checked: current_timeout == 120,
@@ -205,7 +231,8 @@ impl ksni::Tray for MinimalTray {
                             this.set_timeout(120);
                         }),
                         ..Default::default()
-                    }.into(),
+                    }
+                    .into(),
                     CheckmarkItem {
                         label: "4 hours".into(),
                         checked: current_timeout == 240,
@@ -213,7 +240,8 @@ impl ksni::Tray for MinimalTray {
                             this.set_timeout(240);
                         }),
                         ..Default::default()
-                    }.into(),
+                    }
+                    .into(),
                     MenuItem::Separator,
                     StandardItem {
                         label: "Custom...".into(),
@@ -223,10 +251,12 @@ impl ksni::Tray for MinimalTray {
                             }
                         }),
                         ..Default::default()
-                    }.into(),
+                    }
+                    .into(),
                 ],
                 ..Default::default()
-            }.into(),
+            }
+            .into(),
             MenuItem::Separator,
             StandardItem {
                 label: "Quit".into(),
@@ -235,7 +265,8 @@ impl ksni::Tray for MinimalTray {
                     std::process::exit(0);
                 }),
                 ..Default::default()
-            }.into(),
+            }
+            .into(),
         ]
     }
 

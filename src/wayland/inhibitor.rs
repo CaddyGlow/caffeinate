@@ -1,10 +1,9 @@
+use crate::error::{CaffeinateError, Result};
 use wayland_client::protocol::{wl_compositor::WlCompositor, wl_registry, wl_surface::WlSurface};
 use wayland_client::{Connection, Dispatch, QueueHandle};
 use wayland_protocols::wp::idle_inhibit::zv1::client::{
-    zwp_idle_inhibit_manager_v1::ZwpIdleInhibitManagerV1, 
-    zwp_idle_inhibitor_v1::ZwpIdleInhibitorV1,
+    zwp_idle_inhibit_manager_v1::ZwpIdleInhibitManagerV1, zwp_idle_inhibitor_v1::ZwpIdleInhibitorV1,
 };
-use crate::error::{CaffeinateError, Result};
 
 pub struct WaylandInhibitor {
     #[allow(dead_code)] // Connection must be kept alive for Wayland session
@@ -23,9 +22,9 @@ struct AppData {
 
 impl WaylandInhibitor {
     pub fn new() -> Result<Self> {
-        let connection = Connection::connect_to_env()
-            .map_err(CaffeinateError::WaylandConnection)?;
-        
+        let connection =
+            Connection::connect_to_env().map_err(CaffeinateError::WaylandConnection)?;
+
         let display = connection.display();
         let mut event_queue = connection.new_event_queue();
         let queue_handle = event_queue.handle();
@@ -38,10 +37,9 @@ impl WaylandInhibitor {
         };
 
         let _registry = display.get_registry(&queue_handle, ());
-        event_queue.roundtrip(&mut app_data)
-            .map_err(|_| CaffeinateError::WaylandConnection(
-                wayland_client::ConnectError::NoCompositor
-            ))?;
+        event_queue.roundtrip(&mut app_data).map_err(|_| {
+            CaffeinateError::WaylandConnection(wayland_client::ConnectError::NoCompositor)
+        })?;
 
         if app_data.idle_inhibit_manager.is_none() {
             return Err(CaffeinateError::UnsupportedProtocol);
@@ -169,4 +167,3 @@ impl Dispatch<WlSurface, ()> for AppData {
     ) {
     }
 }
-

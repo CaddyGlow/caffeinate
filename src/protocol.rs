@@ -2,7 +2,6 @@
 ///
 /// Service name: org.caffeinate.Daemon
 /// Object path: /org/caffeinate/Daemon
-
 use serde::{Deserialize, Serialize};
 use zbus::proxy;
 

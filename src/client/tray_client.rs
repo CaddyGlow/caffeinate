@@ -1,5 +1,4 @@
 /// System tray client that communicates with the daemon via D-Bus (async version)
-
 use futures_util::StreamExt;
 use ksni::{Tray, TrayMethods};
 use std::sync::{Arc, RwLock};
@@ -7,7 +6,7 @@ use std::sync::{Arc, RwLock};
 use crate::client::dbus_client::DbusClient;
 use crate::config::AppConfig;
 use crate::error::Result;
-use crate::tray::icons::{create_icon, create_icon_size};
+use crate::tray::icons::generate_tray_icons;
 use crate::utils::detect_dark_theme;
 
 pub struct TrayClient {
@@ -20,7 +19,7 @@ struct TrayState {
     dbus_client: Option<DbusClient>,
     connected: bool,
     signal_task_handle: Option<tokio::task::JoinHandle<()>>,
-    tray_handle: Option<ksni::Handle<TrayClient>>,
+    tray_handle: Option<Arc<ksni::Handle<TrayClient>>>,
 }
 
 impl TrayClient {
@@ -34,7 +33,9 @@ impl TrayClient {
             }
             Err(e) => {
                 log::warn!("Failed to connect to daemon: {}", e);
-                log::warn!("Tray will show disconnected state. Start the daemon with: caffeinate daemon");
+                log::warn!(
+                    "Tray will show disconnected state. Start the daemon with: caffeinate daemon"
+                );
                 (None, false, false)
             }
         };
@@ -97,13 +98,19 @@ impl TrayClient {
                             Ok(args) => {
                                 log::info!("Received state_changed signal: active={}", args.active);
 
-                                // Update the tray state
-                                if let Ok(mut s) = state_clone.write() {
-                                    s.is_active = args.active;
-                                    // Notify tray to refresh icon
-                                    if let Some(ref handle) = s.tray_handle {
-                                        let _ = handle.update(|_| {});
+                                let handle = match state_clone.write() {
+                                    Ok(mut s) => {
+                                        s.is_active = args.active;
+                                        s.tray_handle.clone()
                                     }
+                                    Err(_) => None,
+                                };
+
+                                if let Some(handle) = handle {
+                                    log::info!("Calling handle.update() to refresh tray icon");
+                                    TrayClient::refresh_tray_icon(handle).await;
+                                } else {
+                                    log::warn!("tray_handle is None, cannot update tray icon");
                                 }
                             }
                             Err(e) => {
@@ -114,16 +121,21 @@ impl TrayClient {
                     Some(_signal) = timeout_stream.next() => {
                         log::info!("Received timeout_triggered signal");
 
-                        // Update state to inactive
-                        if let Ok(mut s) = state_clone.write() {
-                            s.is_active = false;
-                            if s.config.behavior.show_notifications {
-                                log::info!("Auto-disable timeout triggered - Caffeinate disabled");
+                        let handle = match state_clone.write() {
+                            Ok(mut s) => {
+                                s.is_active = false;
+                                if s.config.behavior.show_notifications {
+                                    log::info!(
+                                        "Auto-disable timeout triggered - Caffeinate disabled"
+                                    );
+                                }
+                                s.tray_handle.clone()
                             }
-                            // Notify tray to refresh icon
-                            if let Some(ref handle) = s.tray_handle {
-                                let _ = handle.update(|_| {});
-                            }
+                            Err(_) => None,
+                        };
+
+                        if let Some(handle) = handle {
+                            TrayClient::refresh_tray_icon(handle).await;
                         }
                     }
                     else => {
@@ -146,32 +158,39 @@ impl TrayClient {
         }
     }
 
+    async fn refresh_tray_icon(handle: Arc<ksni::Handle<TrayClient>>) {
+        let _ = handle
+            .update(|tray| {
+                let _ = tray.icon_name();
+            })
+            .await;
+    }
+
     pub async fn run(self) -> Result<()> {
         let state_ref = self.state.clone();
-        let handle = self.spawn().await.map_err(|e| {
-            crate::error::CaffeinateError::Config {
+        let handle = self
+            .spawn()
+            .await
+            .map_err(|e| crate::error::CaffeinateError::Config {
                 message: format!("Failed to spawn tray: {}", e),
-            }
-        })?;
+            })?;
 
         // Store the tray handle so we can update it when state changes
         {
             let mut state = state_ref.write().expect("Failed to acquire state lock");
-            state.tray_handle = Some(handle);
+            state.tray_handle = Some(Arc::new(handle));
         }
 
         // Set up signal handlers for graceful shutdown
-        use tokio::signal::unix::{signal, SignalKind};
-        let mut sigterm = signal(SignalKind::terminate()).map_err(|e| {
-            crate::error::CaffeinateError::Config {
+        use tokio::signal::unix::{SignalKind, signal};
+        let mut sigterm =
+            signal(SignalKind::terminate()).map_err(|e| crate::error::CaffeinateError::Config {
                 message: format!("Failed to set up SIGTERM handler: {}", e),
-            }
-        })?;
-        let mut sigint = signal(SignalKind::interrupt()).map_err(|e| {
-            crate::error::CaffeinateError::Config {
+            })?;
+        let mut sigint =
+            signal(SignalKind::interrupt()).map_err(|e| crate::error::CaffeinateError::Config {
                 message: format!("Failed to set up SIGINT handler: {}", e),
-            }
-        })?;
+            })?;
 
         // Wait for shutdown signal
         tokio::select! {
@@ -217,9 +236,7 @@ impl TrayClient {
 
                 true
             }
-            Err(_) => {
-                false
-            }
+            Err(_) => false,
         }
     }
 
@@ -229,34 +246,74 @@ impl TrayClient {
             return Ok(());
         }
 
-        // Get client without holding lock across await
-        let client = {
-            let state = self.state.read().expect("Failed to acquire state lock");
+        let (client_opt, previous_state, handle_opt) = {
+            let mut state = self.state.write().expect("Failed to acquire state lock");
             if !state.connected {
                 log::error!("Cannot toggle: daemon not connected");
                 return Ok(());
             }
-            state.dbus_client.clone()
+            let client = state.dbus_client.clone();
+            let previous_state = state.is_active;
+            state.is_active = !previous_state;
+            let handle = state.tray_handle.clone();
+            (client, previous_state, handle)
         };
 
-        if let Some(ref client) = client {
-            match client.toggle().await {
-                Ok(new_state) => {
-                    let state = self.state.read().expect("Failed to acquire state lock");
-                    let mut state_mut = self.state.write().expect("Failed to acquire state lock");
-                    state_mut.is_active = new_state;
+        if let Some(handle) = handle_opt {
+            TrayClient::refresh_tray_icon(handle).await;
+        }
 
-                    if new_state {
-                        self.notify_enabled(&state);
-                    } else {
-                        self.notify_disabled(&state);
-                    }
+        let client = match client_opt {
+            Some(client) => client,
+            None => {
+                log::error!("Cannot toggle: missing D-Bus client instance");
+                let handle = {
+                    let mut state = self.state.write().expect("Failed to acquire state lock");
+                    state.is_active = previous_state;
+                    state.tray_handle.clone()
+                };
+
+                if let Some(handle) = handle {
+                    TrayClient::refresh_tray_icon(handle).await;
                 }
-                Err(e) => {
-                    log::error!("Error toggling caffeine: {}", e);
+
+                return Ok(());
+            }
+        };
+
+        match client.toggle().await {
+            Ok(new_state) => {
+                let (handle, show_notifications) = {
+                    let mut state = self.state.write().expect("Failed to acquire state lock");
+                    state.is_active = new_state;
+                    state.dbus_client = Some(client.clone());
+                    let handle = state.tray_handle.clone();
+                    let show_notifications = state.config.behavior.show_notifications;
+                    (handle, show_notifications)
+                };
+
+                if let Some(handle) = handle {
+                    TrayClient::refresh_tray_icon(handle).await;
+                }
+
+                if new_state {
+                    self.notify_enabled(show_notifications);
+                } else {
+                    self.notify_disabled(show_notifications);
+                }
+            }
+            Err(e) => {
+                log::error!("Error toggling caffeine: {}", e);
+                let handle = {
                     let mut state = self.state.write().expect("Failed to acquire state lock");
                     state.connected = false;
                     state.dbus_client = None;
+                    state.is_active = previous_state;
+                    state.tray_handle.clone()
+                };
+
+                if let Some(handle) = handle {
+                    TrayClient::refresh_tray_icon(handle).await;
                 }
             }
         }
@@ -264,14 +321,14 @@ impl TrayClient {
         Ok(())
     }
 
-    fn notify_enabled(&self, state: &TrayState) {
-        if state.config.behavior.show_notifications {
+    fn notify_enabled(&self, show_notifications: bool) {
+        if show_notifications {
             log::info!("Caffeinate enabled - preventing idle/sleep");
         }
     }
 
-    fn notify_disabled(&self, state: &TrayState) {
-        if state.config.behavior.show_notifications {
+    fn notify_disabled(&self, show_notifications: bool) {
+        if show_notifications {
             log::info!("Caffeinate disabled - allowing idle/sleep");
         }
     }
@@ -343,7 +400,10 @@ impl TrayClient {
         }
 
         if let Some(ref client) = state.dbus_client {
-            client.timeout().await.unwrap_or(state.config.behavior.auto_disable_timeout)
+            client
+                .timeout()
+                .await
+                .unwrap_or(state.config.behavior.auto_disable_timeout)
         } else {
             state.config.behavior.auto_disable_timeout
         }
@@ -376,9 +436,7 @@ impl TrayClient {
         for (cmd, args) in &dialogs {
             if let Ok(output) = std::process::Command::new(cmd).args(args).output() {
                 if output.status.success() {
-                    let input = String::from_utf8_lossy(&output.stdout)
-                        .trim()
-                        .to_string();
+                    let input = String::from_utf8_lossy(&output.stdout).trim().to_string();
                     if let Ok(minutes) = input.parse::<u64>() {
                         return Some(minutes);
                     }
@@ -386,7 +444,9 @@ impl TrayClient {
             }
         }
 
-        log::warn!("No dialog tool available (zenity/kdialog). Use CLI instead: caffeinate cli set-timeout <minutes>");
+        log::warn!(
+            "No dialog tool available (zenity/kdialog). Use CLI instead: caffeinate cli set-timeout <minutes>"
+        );
         None
     }
 }
@@ -404,30 +464,30 @@ impl Tray for TrayClient {
 
     fn icon_name(&self) -> String {
         let state = self.state.read().expect("Failed to acquire state lock");
-        // Always use icon names now (testing with real icons)
-        if state.is_active {
+        let icon = if state.config.icons.use_nerd_font {
+            if state.is_active {
+                state.config.icons.active.clone()
+            } else {
+                state.config.icons.inactive.clone()
+            }
+        } else if state.is_active {
             state.config.icons.system_active.clone()
         } else {
             state.config.icons.system_inactive.clone()
-        }
+        };
+        log::info!(
+            "icon_name() called: is_active={}, nerd_font={}, icon={}",
+            state.is_active,
+            state.config.icons.use_nerd_font,
+            icon
+        );
+        icon
     }
 
     fn icon_pixmap(&self) -> Vec<ksni::Icon> {
         let state = self.state.read().expect("Failed to acquire state lock");
-        if state.config.icons.use_nerd_font {
-            vec![] // Use icon_name instead
-        } else {
-            let is_dark = Self::get_is_dark_theme(&state);
-            // Provide multiple sizes - system tray will pick the best one
-            vec![
-                create_icon(state.is_active, is_dark),  // 128x128
-                create_icon_size(state.is_active, is_dark, 64),
-                create_icon_size(state.is_active, is_dark, 48),
-                create_icon_size(state.is_active, is_dark, 32),
-                create_icon_size(state.is_active, is_dark, 24),
-                create_icon_size(state.is_active, is_dark, 16),
-            ]
-        }
+        let is_dark = Self::get_is_dark_theme(&state);
+        generate_tray_icons(&state.config.icons, state.is_active, is_dark)
     }
 
     fn menu(&self) -> Vec<ksni::MenuItem<Self>> {
@@ -471,7 +531,8 @@ impl Tray for TrayClient {
                                     let active = client.active().await.unwrap_or(false);
 
                                     {
-                                        let mut s = state.write().expect("Failed to acquire state lock");
+                                        let mut s =
+                                            state.write().expect("Failed to acquire state lock");
                                         s.is_active = active;
                                         s.dbus_client = Some(client.clone());
                                         s.connected = true;
@@ -536,36 +597,81 @@ impl Tray for TrayClient {
                 activate: Box::new(|this: &mut Self| {
                     let state = this.state.clone();
                     tokio::spawn(async move {
-                        // Get client without holding lock across await
-                        let client = {
-                            let s = state.read().expect("Failed to acquire state lock");
+                        let (client, previous_state, handle) = {
+                            let mut s = state.write().expect("Failed to acquire state lock");
                             if !s.connected {
                                 return;
                             }
-                            s.dbus_client.clone()
+                            let client = s.dbus_client.clone();
+                            let previous_state = s.is_active;
+                            s.is_active = !previous_state;
+                            let handle = s.tray_handle.clone();
+                            (client, previous_state, handle)
                         };
 
-                        if let Some(ref client) = client {
-                            match client.toggle().await {
-                                Ok(new_state) => {
-                                    let mut s = state.write().expect("Failed to acquire state lock");
-                                    s.is_active = new_state;
-                                    // Notify tray to refresh icon
-                                    if let Some(ref handle) = s.tray_handle {
-                                        let _ = handle.update(|_| {});
-                                    }
-                                    drop(s);
-                                    if new_state {
-                                        log::info!("Caffeinate enabled - preventing idle/sleep");
-                                    } else {
-                                        log::info!("Caffeinate disabled - allowing idle/sleep");
-                                    }
+                        if let Some(handle) = handle {
+                            TrayClient::refresh_tray_icon(handle).await;
+                        }
+
+                        let client = match client {
+                            Some(client) => client,
+                            None => {
+                                log::error!("Cannot toggle from menu: missing D-Bus client");
+                                let handle = {
+                                    let mut s =
+                                        state.write().expect("Failed to acquire state lock");
+                                    s.is_active = previous_state;
+                                    s.tray_handle.clone()
+                                };
+
+                                if let Some(handle) = handle {
+                                    TrayClient::refresh_tray_icon(handle).await;
                                 }
-                                Err(e) => {
-                                    log::error!("Error toggling caffeine: {}", e);
-                                    let mut s = state.write().expect("Failed to acquire state lock");
+
+                                return;
+                            }
+                        };
+
+                        match client.toggle().await {
+                            Ok(new_state) => {
+                                log::info!("Menu toggle succeeded, new_state={}", new_state);
+                                let (handle, show_notifications) = {
+                                    let mut s =
+                                        state.write().expect("Failed to acquire state lock");
+                                    s.is_active = new_state;
+                                    s.dbus_client = Some(client.clone());
+                                    let handle = s.tray_handle.clone();
+                                    let show_notifications = s.config.behavior.show_notifications;
+                                    (handle, show_notifications)
+                                };
+
+                                if let Some(handle) = handle {
+                                    TrayClient::refresh_tray_icon(handle).await;
+                                } else {
+                                    log::warn!("tray_handle is None after menu toggle");
+                                }
+
+                                if new_state {
+                                    if show_notifications {
+                                        log::info!("Caffeinate enabled - preventing idle/sleep");
+                                    }
+                                } else if show_notifications {
+                                    log::info!("Caffeinate disabled - allowing idle/sleep");
+                                }
+                            }
+                            Err(e) => {
+                                log::error!("Error toggling caffeine: {}", e);
+                                let handle = {
+                                    let mut s =
+                                        state.write().expect("Failed to acquire state lock");
                                     s.connected = false;
                                     s.dbus_client = None;
+                                    s.is_active = previous_state;
+                                    s.tray_handle.clone()
+                                };
+
+                                if let Some(handle) = handle {
+                                    TrayClient::refresh_tray_icon(handle).await;
                                 }
                             }
                         }
@@ -664,37 +770,60 @@ impl Tray for TrayClient {
         // Spawn async task to toggle (same as menu callback)
         let state = self.state.clone();
         tokio::spawn(async move {
-            // Get client without holding lock across await
-            let client = {
-                let s = state.read().expect("Failed to acquire state lock");
+            let (client, previous_state, handle) = {
+                let mut s = state.write().expect("Failed to acquire state lock");
                 if !s.connected {
                     log::warn!("Cannot toggle: daemon not connected");
                     return;
                 }
-                s.dbus_client.clone()
+                let client = s.dbus_client.clone();
+                let previous_state = s.is_active;
+                s.is_active = !previous_state;
+                let handle = s.tray_handle.clone();
+                (client, previous_state, handle)
             };
 
-            if let Some(ref client) = client {
+            if let Some(handle) = handle {
+                TrayClient::refresh_tray_icon(handle).await;
+            }
+
+            if let Some(client) = client {
                 match client.toggle().await {
                     Ok(new_state) => {
-                        let mut s = state.write().expect("Failed to acquire state lock");
-                        s.is_active = new_state;
-                        // Notify tray to refresh icon
-                        if let Some(ref handle) = s.tray_handle {
-                            let _ = handle.update(|_| {});
+                        let (handle, show_notifications) = {
+                            let mut s = state.write().expect("Failed to acquire state lock");
+                            s.is_active = new_state;
+                            s.dbus_client = Some(client.clone());
+                            let handle = s.tray_handle.clone();
+                            let show_notifications = s.config.behavior.show_notifications;
+                            (handle, show_notifications)
+                        };
+
+                        if let Some(handle) = handle {
+                            TrayClient::refresh_tray_icon(handle).await;
                         }
-                        drop(s);
+
                         if new_state {
-                            log::info!("Caffeinate enabled - preventing idle/sleep");
-                        } else {
+                            if show_notifications {
+                                log::info!("Caffeinate enabled - preventing idle/sleep");
+                            }
+                        } else if show_notifications {
                             log::info!("Caffeinate disabled - allowing idle/sleep");
                         }
                     }
                     Err(e) => {
                         log::error!("Error toggling caffeine: {}", e);
-                        let mut s = state.write().expect("Failed to acquire state lock");
-                        s.connected = false;
-                        s.dbus_client = None;
+                        let handle = {
+                            let mut s = state.write().expect("Failed to acquire state lock");
+                            s.connected = false;
+                            s.dbus_client = None;
+                            s.is_active = previous_state;
+                            s.tray_handle.clone()
+                        };
+
+                        if let Some(handle) = handle {
+                            TrayClient::refresh_tray_icon(handle).await;
+                        }
                     }
                 }
             }

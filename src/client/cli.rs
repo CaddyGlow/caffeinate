@@ -1,5 +1,4 @@
 /// Command-line client for controlling the daemon
-
 use crate::client::dbus_client::DbusClient;
 use crate::error::Result;
 use clap::Subcommand;
@@ -54,7 +53,10 @@ pub async fn run_cli(command: CliCommand) -> Result<()> {
                     status.active, status.timeout
                 );
             } else {
-                println!("Status: {}", if status.active { "Active" } else { "Inactive" });
+                println!(
+                    "Status: {}",
+                    if status.active { "Active" } else { "Inactive" }
+                );
                 println!(
                     "Timeout: {}",
                     if status.timeout == 0 {
