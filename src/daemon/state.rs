@@ -25,14 +25,20 @@ pub struct DaemonState {
     /// Sender to notify when timeout should trigger (for proper async handling)
     /// This is wrapped in Mutex<Option> so we can drop it during shutdown
     timeout_notifier: Mutex<Option<mpsc::UnboundedSender<()>>>,
+
+    /// Sender to notify when the state changes (for D-Bus signal emission)
+    state_change_notifier: Mutex<Option<mpsc::UnboundedSender<bool>>>,
 }
 
 impl DaemonState {
     /// Create a new daemon state
-    /// Returns (DaemonState, timeout_receiver) where timeout_receiver is used to handle timeout events
-    pub fn new(config: AppConfig) -> Result<(Self, mpsc::UnboundedReceiver<()>)> {
+    /// Returns (DaemonState, timeout_receiver, state_change_receiver)
+    /// - timeout_receiver: receives notifications when timeout triggers
+    /// - state_change_receiver: receives notifications when state changes (true=active, false=inactive)
+    pub fn new(config: AppConfig) -> Result<(Self, mpsc::UnboundedReceiver<()>, mpsc::UnboundedReceiver<bool>)> {
         let inhibitor = WaylandInhibitor::new()?;
         let (timeout_tx, timeout_rx) = mpsc::unbounded_channel();
+        let (state_change_tx, state_change_rx) = mpsc::unbounded_channel();
 
         Ok((
             Self {
@@ -41,8 +47,10 @@ impl DaemonState {
                 is_active: RwLock::new(false),
                 timeout_handle: Mutex::new(None),
                 timeout_notifier: Mutex::new(Some(timeout_tx)),
+                state_change_notifier: Mutex::new(Some(state_change_tx)),
             },
             timeout_rx,
+            state_change_rx,
         ))
     }
 
@@ -61,6 +69,9 @@ impl DaemonState {
 
         drop(inhibitor);
         drop(is_active);
+
+        // Notify state change
+        self.notify_state_change(true).await;
 
         // Start timeout if configured
         self.start_timeout().await;
@@ -84,6 +95,9 @@ impl DaemonState {
 
         drop(inhibitor);
         drop(is_active);
+
+        // Notify state change
+        self.notify_state_change(false).await;
 
         // Cancel timeout
         self.cancel_timeout().await;
@@ -226,6 +240,18 @@ impl DaemonState {
         }
     }
 
+    /// Notify listeners that the state has changed
+    async fn notify_state_change(&self, active: bool) {
+        let notifier = {
+            let guard = self.state_change_notifier.lock().await;
+            guard.clone()
+        };
+
+        if let Some(notifier) = notifier {
+            let _ = notifier.send(active);
+        }
+    }
+
     /// Graceful shutdown - disable inhibitor if active
     pub async fn shutdown(&self) -> Result<()> {
         log::info!("Shutting down daemon...");
@@ -236,8 +262,9 @@ impl DaemonState {
             self.disable().await?;
         }
 
-        // Drop the timeout notifier to close the channel and allow D-Bus service to exit
+        // Drop the notifiers to close the channels and allow D-Bus service to exit
         *self.timeout_notifier.lock().await = None;
+        *self.state_change_notifier.lock().await = None;
 
         log::info!("Daemon shutdown complete");
         Ok(())

@@ -26,13 +26,13 @@ impl HotkeyHandles {
 
         if abort_toggle {
             self.toggle_task.abort();
+            let _ = self.toggle_task.await;
+        } else {
+            if let Some(rx) = self.toggle_done.take() {
+                let _ = rx.await;
+            }
+            let _ = self.toggle_task.await;
         }
-
-        if let Some(rx) = self.toggle_done.take() {
-            let _ = rx.await;
-        }
-
-        let _ = self.toggle_task.await;
 
         self.listener_task.abort();
         let _ = self.listener_task.await;
@@ -52,7 +52,7 @@ pub async fn run_daemon_with_shutdown(
     log::info!("Starting Caffeinate daemon...");
 
     // Create daemon state
-    let (state, timeout_rx) = DaemonState::new(config.clone())?;
+    let (state, timeout_rx, state_change_rx) = DaemonState::new(config.clone())?;
     let state = Arc::new(state);
     let state_shutdown = state.clone();
 
@@ -60,11 +60,11 @@ pub async fn run_daemon_with_shutdown(
     let mut sigterm = signal(SignalKind::terminate())?;
     let mut sigint = signal(SignalKind::interrupt())?;
 
-    // Spawn D-Bus service (handles timeout events internally)
+    // Spawn D-Bus service (handles timeout and state change events internally)
     let mut dbus_handle = tokio::spawn({
         let state = state.clone();
         async move {
-            if let Err(e) = start_dbus_service(state, timeout_rx).await {
+            if let Err(e) = start_dbus_service(state, timeout_rx, state_change_rx).await {
                 log::error!("D-Bus service error: {}", e);
             }
         }
