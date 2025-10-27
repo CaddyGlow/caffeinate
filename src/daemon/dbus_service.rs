@@ -161,31 +161,36 @@ pub async fn start_dbus_service(
     // Get interface reference for emitting signals
     let object_server = connection.object_server().clone();
 
-    // Spawn task to handle timeout events and emit signals
-    let state_timeout = state.clone();
-    tokio::spawn(async move {
-        while timeout_rx.recv().await.is_some() {
-            log::info!("Processing auto-disable timeout");
+    // Handle timeout events and emit signals
+    // This loop will end when timeout_rx is closed (on daemon shutdown)
+    while let Some(()) = timeout_rx.recv().await {
+        log::info!("Processing auto-disable timeout");
 
-            // Disable the inhibitor
-            if let Err(e) = state_timeout.disable().await {
-                log::error!("Failed to disable inhibitor on timeout: {}", e);
-                continue;
-            }
+        // Disable the inhibitor
+        if let Err(e) = state.disable().await {
+            log::error!("Failed to disable inhibitor on timeout: {}", e);
+            continue;
+        }
 
-            // Emit the timeout_triggered signal
-            let iface_ref = object_server.interface::<_, DbusService>(OBJECT_PATH).await;
-            if let Ok(iface) = iface_ref {
-                let signal_ctx = iface.signal_emitter();
-                if let Err(e) = DbusService::timeout_triggered(&signal_ctx).await {
-                    log::error!("Failed to emit timeout_triggered signal: {}", e);
-                }
+        // Emit the timeout_triggered signal
+        let iface_ref = object_server.interface::<_, DbusService>(OBJECT_PATH).await;
+        if let Ok(iface) = iface_ref {
+            let signal_ctx = iface.signal_emitter();
+            if let Err(e) = DbusService::timeout_triggered(&signal_ctx).await {
+                log::error!("Failed to emit timeout_triggered signal: {}", e);
             }
         }
-    });
+    }
 
-    // Keep the connection alive
-    std::future::pending::<()>().await;
+    log::info!("D-Bus service shutting down");
+
+    // Release the D-Bus name
+    if let Err(e) = connection.release_name(SERVICE_NAME).await {
+        log::warn!("Failed to release D-Bus name: {}", e);
+    }
+
+    // Explicitly close the connection to ensure cleanup
+    drop(connection);
 
     Ok(())
 }

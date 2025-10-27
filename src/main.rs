@@ -107,10 +107,15 @@ fn main() -> anyhow::Result<()> {
             if with_tray {
                 log::info!("Also starting tray client...");
                 return runtime.block_on(async {
+                    // Create shutdown channel for daemon
+                    let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel();
+
                     // Start daemon in background
                     let daemon_config = config.clone();
-                    let _daemon_handle = tokio::spawn(async move {
-                        if let Err(e) = daemon::run_daemon(daemon_config).await {
+                    let daemon_handle = tokio::spawn(async move {
+                        if let Err(e) =
+                            daemon::run_daemon_with_shutdown(daemon_config, Some(shutdown_rx)).await
+                        {
                             log::error!("Daemon error: {}", e);
                         }
                     });
@@ -119,7 +124,7 @@ fn main() -> anyhow::Result<()> {
                     tokio::time::sleep(tokio::time::Duration::from_millis(500)).await;
 
                     // Start tray client
-                    match client::tray_client::TrayClient::new(config).await {
+                    let result = match client::tray_client::TrayClient::new(config).await {
                         Ok(tray) => {
                             log::info!("Caffeinate tray client created. Click to toggle.");
                             tray.run().await.context("Tray error")
@@ -128,9 +133,13 @@ fn main() -> anyhow::Result<()> {
                             log::error!("Failed to create tray client: {}", e);
                             Err(anyhow::anyhow!("Failed to create tray"))
                         }
-                    }
+                    };
 
-                    // Note: When tray exits, daemon task will be dropped
+                    // When tray exits, signal daemon to shut down gracefully
+                    let _ = shutdown_tx.send(());
+                    let _ = daemon_handle.await;
+
+                    result
                 });
             } else {
                 return runtime
@@ -153,10 +162,15 @@ fn main() -> anyhow::Result<()> {
             if start_daemon {
                 log::info!("Also starting daemon...");
                 return runtime.block_on(async {
+                    // Create shutdown channel for daemon
+                    let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel();
+
                     // Start daemon in background
                     let daemon_config = config.clone();
-                    let _daemon_handle = tokio::spawn(async move {
-                        if let Err(e) = daemon::run_daemon(daemon_config).await {
+                    let daemon_handle = tokio::spawn(async move {
+                        if let Err(e) =
+                            daemon::run_daemon_with_shutdown(daemon_config, Some(shutdown_rx)).await
+                        {
                             log::error!("Daemon error: {}", e);
                         }
                     });
@@ -165,7 +179,7 @@ fn main() -> anyhow::Result<()> {
                     tokio::time::sleep(tokio::time::Duration::from_millis(500)).await;
 
                     // Start tray client
-                    match client::tray_client::TrayClient::new(config).await {
+                    let result = match client::tray_client::TrayClient::new(config).await {
                         Ok(tray) => {
                             log::info!("Caffeinate tray client created. Click to toggle.");
                             tray.run().await.context("Tray error")
@@ -174,9 +188,13 @@ fn main() -> anyhow::Result<()> {
                             log::error!("Failed to create tray client: {}", e);
                             Err(anyhow::anyhow!("Failed to create tray"))
                         }
-                    }
+                    };
 
-                    // Note: When tray exits, daemon task will be dropped
+                    // When tray exits, signal daemon to shut down gracefully
+                    let _ = shutdown_tx.send(());
+                    let _ = daemon_handle.await;
+
+                    result
                 });
             } else {
                 return runtime.block_on(async {
@@ -220,11 +238,16 @@ fn main() -> anyhow::Result<()> {
                 .enable_all()
                 .build()?;
 
-            return runtime.block_on(async {
+            let result = runtime.block_on(async {
+                // Create shutdown channel for daemon
+                let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel();
+
                 // Start daemon in background
                 let daemon_config = config.clone();
-                let _daemon_handle = tokio::spawn(async move {
-                    if let Err(e) = daemon::run_daemon(daemon_config).await {
+                let daemon_handle = tokio::spawn(async move {
+                    if let Err(e) =
+                        daemon::run_daemon_with_shutdown(daemon_config, Some(shutdown_rx)).await
+                    {
                         log::error!("Daemon error: {}", e);
                     }
                 });
@@ -233,7 +256,7 @@ fn main() -> anyhow::Result<()> {
                 tokio::time::sleep(tokio::time::Duration::from_millis(500)).await;
 
                 // Start tray client
-                match client::tray_client::TrayClient::new(config).await {
+                let result = match client::tray_client::TrayClient::new(config).await {
                     Ok(tray) => {
                         log::info!("Caffeinate tray client created. Click to toggle.");
                         tray.run().await.context("Tray error")
@@ -243,8 +266,19 @@ fn main() -> anyhow::Result<()> {
                         log::info!("To start daemon separately: caffeinate daemon");
                         Err(anyhow::anyhow!("Failed to create tray"))
                     }
-                }
+                };
+
+                // When tray exits, signal daemon to shut down gracefully
+                let _ = shutdown_tx.send(());
+                let _ = daemon_handle.await;
+
+                result
             });
+
+            // Explicitly shutdown the runtime
+            runtime.shutdown_timeout(std::time::Duration::from_secs(1));
+
+            return result;
         }
     }
 }

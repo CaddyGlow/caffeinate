@@ -178,7 +178,7 @@ impl TrayClient {
         // Store the tray handle so we can update it when state changes
         {
             let mut state = state_ref.write().expect("Failed to acquire state lock");
-            state.tray_handle = Some(Arc::new(handle));
+            state.tray_handle = Some(Arc::new(handle.clone()));
         }
 
         // Set up signal handlers for graceful shutdown
@@ -203,6 +203,20 @@ impl TrayClient {
         }
 
         log::info!("Tray client shutting down...");
+
+        // Abort the signal listener task if it's running
+        {
+            let mut state = state_ref.write().expect("Failed to acquire state lock");
+            if let Some(task_handle) = state.signal_task_handle.take() {
+                task_handle.abort();
+                log::info!("Signal listener task aborted");
+            }
+        }
+
+        // Shutdown the ksni tray service
+        handle.shutdown().await;
+        log::info!("Tray service stopped");
+
         Ok(())
     }
 
@@ -475,7 +489,7 @@ impl Tray for TrayClient {
         } else {
             state.config.icons.system_inactive.clone()
         };
-        log::info!(
+        log::debug!(
             "icon_name() called: is_active={}, nerd_font={}, icon={}",
             state.is_active,
             state.config.icons.use_nerd_font,

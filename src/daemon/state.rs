@@ -23,7 +23,8 @@ pub struct DaemonState {
     timeout_handle: Mutex<Option<tokio::task::JoinHandle<()>>>,
 
     /// Sender to notify when timeout should trigger (for proper async handling)
-    timeout_notifier: mpsc::UnboundedSender<()>,
+    /// This is wrapped in Mutex<Option> so we can drop it during shutdown
+    timeout_notifier: Mutex<Option<mpsc::UnboundedSender<()>>>,
 }
 
 impl DaemonState {
@@ -39,7 +40,7 @@ impl DaemonState {
                 config: RwLock::new(config),
                 is_active: RwLock::new(false),
                 timeout_handle: Mutex::new(None),
-                timeout_notifier: timeout_tx,
+                timeout_notifier: Mutex::new(Some(timeout_tx)),
             },
             timeout_rx,
         ))
@@ -192,16 +193,21 @@ impl DaemonState {
         self.cancel_timeout().await;
 
         let timeout_duration = Duration::from_secs(timeout_minutes * 60);
-        let notifier = self.timeout_notifier.clone();
+        let notifier = {
+            let guard = self.timeout_notifier.lock().await;
+            guard.clone()
+        };
 
-        let handle = tokio::spawn(async move {
-            sleep(timeout_duration).await;
-            log::info!("Auto-disable timeout triggered");
-            // Notify the daemon to disable the inhibitor
-            let _ = notifier.send(());
-        });
+        if let Some(notifier) = notifier {
+            let handle = tokio::spawn(async move {
+                sleep(timeout_duration).await;
+                log::info!("Auto-disable timeout triggered");
+                // Notify the daemon to disable the inhibitor
+                let _ = notifier.send(());
+            });
 
-        *self.timeout_handle.lock().await = Some(handle);
+            *self.timeout_handle.lock().await = Some(handle);
+        }
     }
 
     /// Cancel the current timeout
@@ -222,6 +228,9 @@ impl DaemonState {
         if self.is_active().await {
             self.disable().await?;
         }
+
+        // Drop the timeout notifier to close the channel and allow D-Bus service to exit
+        *self.timeout_notifier.lock().await = None;
 
         log::info!("Daemon shutdown complete");
         Ok(())

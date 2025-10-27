@@ -7,6 +7,8 @@ pub struct AppConfig {
     pub icons: IconConfig,
     pub theme: ThemeConfig,
     pub behavior: BehaviorConfig,
+    #[serde(default)]
+    pub hotkey: HotkeyConfig,
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
@@ -32,6 +34,15 @@ pub struct BehaviorConfig {
     pub show_notifications: bool,
 }
 
+#[derive(Debug, Serialize, Deserialize, Clone)]
+pub struct HotkeyConfig {
+    pub enabled: bool,
+    pub id: String,
+    pub app_id: String,
+    pub description: String,
+    pub trigger_description: String,
+}
+
 impl Default for AppConfig {
     fn default() -> Self {
         Self {
@@ -51,6 +62,19 @@ impl Default for AppConfig {
                 auto_disable_timeout: 0,
                 show_notifications: true,
             },
+            hotkey: HotkeyConfig::default(),
+        }
+    }
+}
+
+impl Default for HotkeyConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            id: "toggle".into(),
+            app_id: "com.github.caffeinate".into(),
+            description: "Toggle idle inhibitor".into(),
+            trigger_description: "Super+Shift+C".into(),
         }
     }
 }
