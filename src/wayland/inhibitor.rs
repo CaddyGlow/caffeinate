@@ -7,6 +7,7 @@ use wayland_protocols::wp::idle_inhibit::zv1::client::{
 use crate::error::{CaffeinateError, Result};
 
 pub struct WaylandInhibitor {
+    #[allow(dead_code)] // Connection must be kept alive for Wayland session
     connection: Connection,
     app_data: AppData,
     queue_handle: QueueHandle<AppData>,
