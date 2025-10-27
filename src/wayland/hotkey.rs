@@ -1,5 +1,7 @@
 use crate::config::settings::HotkeyConfig;
 use crate::error::{CaffeinateError, Result};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use tokio::sync::mpsc;
 use wayland_client::protocol::wl_registry;
 use wayland_client::{Connection, Dispatch, QueueHandle};
@@ -68,11 +70,11 @@ impl HotkeyListener {
         );
 
         // Initial roundtrip to ensure shortcut is registered
-        event_queue.roundtrip(&mut app_data).map_err(|_| {
-            CaffeinateError::Config {
+        event_queue
+            .roundtrip(&mut app_data)
+            .map_err(|_| CaffeinateError::Config {
                 message: "Failed to register shortcut".into(),
-            }
-        })?;
+            })?;
 
         log::info!("Registered global shortcut: {}", config.trigger_description);
 
@@ -187,18 +189,29 @@ impl Dispatch<HyprlandGlobalShortcutV1, ()> for AppData {
 }
 
 /// Spawn the hotkey listener in a background task
-/// Returns a receiver that will receive messages when the hotkey is pressed
+/// Returns the blocking task handle and a receiver that emits toggle events.
 pub async fn spawn_hotkey_listener(
     config: HotkeyConfig,
-) -> Result<mpsc::UnboundedReceiver<()>> {
+) -> Result<(
+    Arc<AtomicBool>,
+    tokio::task::JoinHandle<()>,
+    mpsc::UnboundedReceiver<()>,
+)> {
     let (mut listener, toggle_rx) = HotkeyListener::new(&config)?;
 
-    // Spawn a blocking task to run the event loop
-    tokio::task::spawn_blocking(move || {
-        if let Err(e) = listener.run_event_loop() {
-            log::error!("Hotkey listener error: {}", e);
+    let running = Arc::new(AtomicBool::new(true));
+    let running_handle = running.clone();
+
+    // Spawn a blocking task to process events periodically
+    let handle = tokio::task::spawn_blocking(move || {
+        while running_handle.load(Ordering::Relaxed) {
+            if let Err(e) = listener.process_events() {
+                log::error!("Hotkey listener error: {}", e);
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(25));
         }
     });
 
-    Ok(toggle_rx)
+    Ok((running, handle, toggle_rx))
 }

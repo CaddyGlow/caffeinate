@@ -1,5 +1,6 @@
 pub mod hotkey;
 pub mod inhibitor;
 
-pub use hotkey::{spawn_hotkey_listener, HotkeyListener};
+#[allow(unused_imports)]
+pub use hotkey::{HotkeyListener, spawn_hotkey_listener};
 pub use inhibitor::WaylandInhibitor;

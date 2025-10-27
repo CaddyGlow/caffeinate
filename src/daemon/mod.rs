@@ -7,8 +7,36 @@ use crate::error::Result;
 use dbus_service::start_dbus_service;
 use state::DaemonState;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use tokio::signal::unix::{SignalKind, signal};
 use tokio::sync::oneshot;
+use tokio::task::JoinHandle;
+
+struct HotkeyHandles {
+    running: Arc<AtomicBool>,
+    listener_task: JoinHandle<()>,
+    toggle_task: Option<JoinHandle<()>>,
+}
+
+impl HotkeyHandles {
+    fn stop(&self) {
+        self.running.store(false, Ordering::Relaxed);
+    }
+
+    async fn shutdown(mut self, abort_toggle: bool) {
+        self.stop();
+
+        if let Some(handle) = self.toggle_task.take() {
+            if abort_toggle {
+                handle.abort();
+            }
+            let _ = handle.await;
+        }
+
+        self.listener_task.abort();
+        let _ = self.listener_task.await;
+    }
+}
 
 /// Run the daemon
 pub async fn run_daemon(config: AppConfig) -> Result<()> {
@@ -45,16 +73,21 @@ pub async fn run_daemon_with_shutdown(
     let mut hotkey_handle = if config.hotkey.enabled {
         log::info!("Global hotkey is enabled");
         match crate::wayland::spawn_hotkey_listener(config.hotkey.clone()).await {
-            Ok(mut toggle_rx) => {
+            Ok((running_flag, listener_task, mut toggle_rx)) => {
                 let state = state.clone();
-                Some(tokio::spawn(async move {
+                let toggle_task = tokio::spawn(async move {
                     while toggle_rx.recv().await.is_some() {
                         log::info!("Global hotkey triggered, toggling inhibitor");
                         if let Err(e) = state.toggle().await {
                             log::error!("Failed to toggle inhibitor: {}", e);
                         }
                     }
-                }))
+                });
+                Some(HotkeyHandles {
+                    running: running_flag,
+                    listener_task,
+                    toggle_task: Some(toggle_task),
+                })
             }
             Err(e) => {
                 log::warn!("Failed to initialize hotkey listener: {}", e);
@@ -85,7 +118,15 @@ pub async fn run_daemon_with_shutdown(
         }
         Some(_) = async {
             match &mut hotkey_handle {
-                Some(handle) => Some(handle.await),
+                Some(handles) => {
+                    handles.stop();
+                    if let Some(task) = handles.toggle_task.take() {
+                        let _ = task.await;
+                        Some(())
+                    } else {
+                        None
+                    }
+                }
                 None => None,
             }
         } => {
@@ -109,10 +150,10 @@ pub async fn run_daemon_with_shutdown(
     state_shutdown.shutdown().await?;
 
     // Abort hotkey handler if it hasn't already completed
-    if let Some(handle) = hotkey_handle {
-        if shutdown_reason != "hotkey_terminated" {
-            handle.abort();
-        }
+    if let Some(handles) = hotkey_handle {
+        handles
+            .shutdown(shutdown_reason != "hotkey_terminated")
+            .await;
     }
 
     // Wait for D-Bus service to finish shutting down gracefully

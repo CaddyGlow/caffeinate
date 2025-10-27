@@ -2,7 +2,7 @@
 ///
 /// Manages the Wayland inhibitor state, timeouts, and configuration.
 use crate::config::AppConfig;
-use crate::error::Result;
+use crate::error::{CaffeinateError, Result};
 use crate::wayland::WaylandInhibitor;
 use std::time::Duration;
 use tokio::sync::{Mutex, RwLock, mpsc};
@@ -117,11 +117,13 @@ impl DaemonState {
 
     /// Set the auto-disable timeout in minutes
     pub async fn set_timeout(&self, minutes: u64) -> Result<()> {
-        {
+        let config_snapshot = {
             let mut config = self.config.write().await;
             config.behavior.auto_disable_timeout = minutes;
-            config.save()?;
-        }
+            config.clone()
+        };
+
+        Self::persist_config(config_snapshot).await?;
 
         log::info!("Timeout set to {} minutes", minutes);
 
@@ -136,11 +138,6 @@ impl DaemonState {
         Ok(())
     }
 
-    /// Get the current configuration
-    pub async fn get_config(&self) -> AppConfig {
-        self.config.read().await.clone()
-    }
-
     /// Update configuration settings
     pub async fn update_config(
         &self,
@@ -149,7 +146,7 @@ impl DaemonState {
         auto_detect_theme: Option<bool>,
         show_notifications: Option<bool>,
     ) -> Result<()> {
-        {
+        let config_snapshot = {
             let mut config = self.config.write().await;
 
             if let Some(t) = timeout {
@@ -165,8 +162,10 @@ impl DaemonState {
                 config.behavior.show_notifications = sn;
             }
 
-            config.save()?;
-        }
+            config.clone()
+        };
+
+        Self::persist_config(config_snapshot).await?;
 
         log::info!("Configuration updated");
 
@@ -192,7 +191,15 @@ impl DaemonState {
         // Cancel any existing timeout
         self.cancel_timeout().await;
 
-        let timeout_duration = Duration::from_secs(timeout_minutes * 60);
+        let Some(timeout_seconds) = timeout_minutes.checked_mul(60) else {
+            log::warn!(
+                "Timeout value {} minutes is too large; disabling auto-timeout",
+                timeout_minutes
+            );
+            return;
+        };
+
+        let timeout_duration = Duration::from_secs(timeout_seconds);
         let notifier = {
             let guard = self.timeout_notifier.lock().await;
             guard.clone()
@@ -233,6 +240,15 @@ impl DaemonState {
         *self.timeout_notifier.lock().await = None;
 
         log::info!("Daemon shutdown complete");
+        Ok(())
+    }
+
+    async fn persist_config(config: AppConfig) -> Result<()> {
+        tokio::task::spawn_blocking(move || config.save())
+            .await
+            .map_err(|e| CaffeinateError::Config {
+                message: format!("Failed to join config save task: {}", e),
+            })??;
         Ok(())
     }
 }

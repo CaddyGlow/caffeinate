@@ -176,7 +176,7 @@ pub async fn start_dbus_service(
         let iface_ref = object_server.interface::<_, DbusService>(OBJECT_PATH).await;
         if let Ok(iface) = iface_ref {
             let signal_ctx = iface.signal_emitter();
-            if let Err(e) = DbusService::timeout_triggered(&signal_ctx).await {
+            if let Err(e) = DbusService::timeout_triggered(signal_ctx).await {
                 log::error!("Failed to emit timeout_triggered signal: {}", e);
             }
         }

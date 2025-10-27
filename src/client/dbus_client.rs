@@ -1,6 +1,6 @@
 /// D-Bus client wrapper for communicating with the daemon
 use crate::error::{CaffeinateError, Result};
-use crate::protocol::{CaffeinateDaemonProxyProxy, ConfigUpdate, DaemonStatus};
+use crate::protocol::{CaffeinateDaemonProxyProxy, DaemonStatus};
 use zbus::Connection;
 
 /// Async D-Bus client
@@ -20,7 +20,7 @@ impl DbusClient {
             .await
             .map_err(|e| {
                 log::error!("Failed to create D-Bus proxy: {}", e);
-                CaffeinateError::DaemonNotRunning
+                map_dbus_error(e)
             })?;
 
         Ok(Self { proxy })
@@ -30,7 +30,7 @@ impl DbusClient {
     pub async fn enable(&self) -> Result<()> {
         self.proxy.enable().await.map_err(|e| {
             log::error!("Failed to enable inhibitor: {}", e);
-            CaffeinateError::DaemonNotRunning
+            map_dbus_error(e)
         })?;
         Ok(())
     }
@@ -39,7 +39,7 @@ impl DbusClient {
     pub async fn disable(&self) -> Result<()> {
         self.proxy.disable().await.map_err(|e| {
             log::error!("Failed to disable inhibitor: {}", e);
-            CaffeinateError::DaemonNotRunning
+            map_dbus_error(e)
         })?;
         Ok(())
     }
@@ -48,7 +48,7 @@ impl DbusClient {
     pub async fn toggle(&self) -> Result<bool> {
         self.proxy.toggle().await.map_err(|e| {
             log::error!("Failed to toggle inhibitor: {}", e);
-            CaffeinateError::DaemonNotRunning
+            map_dbus_error(e)
         })
     }
 
@@ -56,7 +56,7 @@ impl DbusClient {
     pub async fn get_status(&self) -> Result<DaemonStatus> {
         self.proxy.get_status().await.map_err(|e| {
             log::error!("Failed to get status: {}", e);
-            CaffeinateError::DaemonNotRunning
+            map_dbus_error(e)
         })
     }
 
@@ -64,16 +64,7 @@ impl DbusClient {
     pub async fn set_timeout(&self, minutes: u64) -> Result<()> {
         self.proxy.set_timeout(minutes).await.map_err(|e| {
             log::error!("Failed to set timeout: {}", e);
-            CaffeinateError::DaemonNotRunning
-        })?;
-        Ok(())
-    }
-
-    /// Update configuration settings
-    pub async fn update_config(&self, update: ConfigUpdate) -> Result<()> {
-        self.proxy.update_config(update).await.map_err(|e| {
-            log::error!("Failed to update config: {}", e);
-            CaffeinateError::DaemonNotRunning
+            map_dbus_error(e)
         })?;
         Ok(())
     }
@@ -82,7 +73,7 @@ impl DbusClient {
     pub async fn active(&self) -> Result<bool> {
         self.proxy.active().await.map_err(|e| {
             log::error!("Failed to get active property: {}", e);
-            CaffeinateError::DaemonNotRunning
+            map_dbus_error(e)
         })
     }
 
@@ -90,7 +81,7 @@ impl DbusClient {
     pub async fn timeout(&self) -> Result<u64> {
         self.proxy.timeout().await.map_err(|e| {
             log::error!("Failed to get timeout property: {}", e);
-            CaffeinateError::DaemonNotRunning
+            map_dbus_error(e)
         })
     }
 
@@ -98,4 +89,17 @@ impl DbusClient {
     pub fn proxy(&self) -> &CaffeinateDaemonProxyProxy<'static> {
         &self.proxy
     }
+}
+
+fn map_dbus_error(error: zbus::Error) -> CaffeinateError {
+    if let zbus::Error::FDO(fdo_error) = &error {
+        return match fdo_error.as_ref() {
+            zbus::fdo::Error::ServiceUnknown(_) | zbus::fdo::Error::NameHasNoOwner(_) => {
+                CaffeinateError::DaemonNotRunning
+            }
+            other => CaffeinateError::DbusService(other.clone()),
+        };
+    }
+
+    CaffeinateError::DbusConnection(error)
 }

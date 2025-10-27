@@ -96,7 +96,12 @@ impl AppConfig {
 
     pub fn save(&self) -> Result<()> {
         let config_path = Self::config_path()?;
-        std::fs::create_dir_all(config_path.parent().unwrap())?;
+        let parent = config_path
+            .parent()
+            .ok_or_else(|| CaffeinateError::Config {
+                message: format!("Invalid config path: {}", config_path.display()),
+            })?;
+        std::fs::create_dir_all(parent)?;
 
         let toml_string = toml::to_string_pretty(self).map_err(|e| CaffeinateError::Config {
             message: format!("Failed to serialize config: {}", e),

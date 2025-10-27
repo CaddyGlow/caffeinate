@@ -79,7 +79,7 @@ fn load_font_for_family(db: &Database, family: &str) -> Option<Font> {
     if let Some(id) = db.query(&query) {
         if let Some(font) = db
             .with_face_data(id, |data, _face| {
-                Font::from_bytes(data.to_vec(), FontSettings::default()).ok()
+                Font::from_bytes(data, FontSettings::default()).ok()
             })
             .flatten()
         {

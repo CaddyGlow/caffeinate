@@ -9,7 +9,7 @@ pub fn detect_dark_theme() -> bool {
 
     // Check gsettings for GNOME
     if let Ok(output) = std::process::Command::new("gsettings")
-        .args(&["get", "org.gnome.desktop.interface", "gtk-theme"])
+        .args(["get", "org.gnome.desktop.interface", "gtk-theme"])
         .output()
     {
         let theme = String::from_utf8_lossy(&output.stdout).to_lowercase();

@@ -1,5 +1,6 @@
 pub mod client;
 pub mod config;
+pub mod daemon;
 pub mod error;
 pub mod protocol;
 pub mod tray;

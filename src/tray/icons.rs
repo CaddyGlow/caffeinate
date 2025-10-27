@@ -1,10 +1,6 @@
 use crate::config::settings::IconConfig;
 use log::warn;
 
-pub fn create_icon(is_active: bool, is_dark_theme: bool) -> ksni::Icon {
-    create_icon_size(is_active, is_dark_theme, 128)
-}
-
 pub fn create_icon_size(is_active: bool, is_dark_theme: bool, size: usize) -> ksni::Icon {
     let width = size;
     let height = size;
@@ -144,12 +140,14 @@ fn is_cup_outline(fx: f32, fy: f32, width: usize, height: usize) -> bool {
     on_round_rect(
         fx,
         fy,
-        0.12 * w,
-        0.88 * w,
-        0.22 * h,
-        0.80 * h,
-        0.20 * w,
-        0.070 * w,
+        RoundRectBorder {
+            left: 0.12 * w,
+            right: 0.88 * w,
+            top: 0.22 * h,
+            bottom: 0.80 * h,
+            radius: 0.20 * w,
+            thickness: 0.070 * w,
+        },
     )
 }
 
@@ -203,16 +201,25 @@ fn in_round_rect(
     dx * dx + dy * dy <= radius * radius
 }
 
-fn on_round_rect(
-    fx: f32,
-    fy: f32,
+struct RoundRectBorder {
     left: f32,
     right: f32,
     top: f32,
     bottom: f32,
     radius: f32,
     thickness: f32,
-) -> bool {
+}
+
+fn on_round_rect(fx: f32, fy: f32, border: RoundRectBorder) -> bool {
+    let RoundRectBorder {
+        left,
+        right,
+        top,
+        bottom,
+        radius,
+        thickness,
+    } = border;
+
     if !in_round_rect(fx, fy, left, right, top, bottom, radius) {
         return false;
     }

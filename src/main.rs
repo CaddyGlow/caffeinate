@@ -1,17 +1,6 @@
 use anyhow::Context;
+use caffeinate::{client, config, daemon};
 use clap::{Parser, Subcommand};
-
-mod client;
-mod config;
-mod daemon;
-mod error;
-mod minimal_tray;
-mod protocol;
-mod tray;
-mod utils;
-mod waybar;
-mod wayland;
-
 use config::AppConfig;
 
 #[derive(Parser)]
@@ -49,6 +38,10 @@ struct Cli {
     /// Verbose logging
     #[arg(short, long)]
     verbose: bool,
+
+    /// Run in background mode (no tray UI)
+    #[arg(long)]
+    background: bool,
 }
 
 #[derive(Subcommand)]
@@ -74,7 +67,8 @@ enum Commands {
     Cli(client::cli::CliCommand),
 }
 
-fn main() -> anyhow::Result<()> {
+#[tokio::main(flavor = "current_thread")]
+async fn main() -> anyhow::Result<()> {
     let cli = Cli::parse();
 
     // Initialize logging
@@ -86,12 +80,12 @@ fn main() -> anyhow::Result<()> {
             let config = AppConfig::default();
             config.save().context("Failed to save config")?;
             println!("Default config created at ~/.config/caffeinate/config.toml");
-            return Ok(());
+            Ok(())
         }
         Some(Commands::ShowConfig) => {
             let config = AppConfig::load().context("Failed to load config")?;
             println!("{:#?}", config);
-            return Ok(());
+            Ok(())
         }
         Some(Commands::Daemon { with_tray }) => {
             let mut config = AppConfig::load().context("Failed to load configuration")?;
@@ -99,51 +93,11 @@ fn main() -> anyhow::Result<()> {
 
             log::info!("Starting Caffeinate daemon...");
 
-            // Run daemon with tokio runtime
-            let runtime = tokio::runtime::Builder::new_current_thread()
-                .enable_all()
-                .build()?;
-
             if with_tray {
                 log::info!("Also starting tray client...");
-                return runtime.block_on(async {
-                    // Create shutdown channel for daemon
-                    let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel();
-
-                    // Start daemon in background
-                    let daemon_config = config.clone();
-                    let daemon_handle = tokio::spawn(async move {
-                        if let Err(e) =
-                            daemon::run_daemon_with_shutdown(daemon_config, Some(shutdown_rx)).await
-                        {
-                            log::error!("Daemon error: {}", e);
-                        }
-                    });
-
-                    // Give daemon time to start
-                    tokio::time::sleep(tokio::time::Duration::from_millis(500)).await;
-
-                    // Start tray client
-                    let result = match client::tray_client::TrayClient::new(config).await {
-                        Ok(tray) => {
-                            log::info!("Caffeinate tray client created. Click to toggle.");
-                            tray.run().await.context("Tray error")
-                        }
-                        Err(e) => {
-                            log::error!("Failed to create tray client: {}", e);
-                            Err(anyhow::anyhow!("Failed to create tray"))
-                        }
-                    };
-
-                    // When tray exits, signal daemon to shut down gracefully
-                    let _ = shutdown_tx.send(());
-                    let _ = daemon_handle.await;
-
-                    result
-                });
+                run_daemon_with_tray(config, log::Level::Error, cli.background).await
             } else {
-                return runtime
-                    .block_on(async { daemon::run_daemon(config).await.context("Daemon failed") });
+                daemon::run_daemon(config).await.context("Daemon failed")
             }
         }
         Some(Commands::Tray {
@@ -154,75 +108,16 @@ fn main() -> anyhow::Result<()> {
 
             log::info!("Starting Caffeinate tray client...");
 
-            // Run tray with tokio runtime
-            let runtime = tokio::runtime::Builder::new_current_thread()
-                .enable_all()
-                .build()?;
-
             if start_daemon {
                 log::info!("Also starting daemon...");
-                return runtime.block_on(async {
-                    // Create shutdown channel for daemon
-                    let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel();
-
-                    // Start daemon in background
-                    let daemon_config = config.clone();
-                    let daemon_handle = tokio::spawn(async move {
-                        if let Err(e) =
-                            daemon::run_daemon_with_shutdown(daemon_config, Some(shutdown_rx)).await
-                        {
-                            log::error!("Daemon error: {}", e);
-                        }
-                    });
-
-                    // Give daemon time to start
-                    tokio::time::sleep(tokio::time::Duration::from_millis(500)).await;
-
-                    // Start tray client
-                    let result = match client::tray_client::TrayClient::new(config).await {
-                        Ok(tray) => {
-                            log::info!("Caffeinate tray client created. Click to toggle.");
-                            tray.run().await.context("Tray error")
-                        }
-                        Err(e) => {
-                            log::error!("Failed to create tray client: {}", e);
-                            Err(anyhow::anyhow!("Failed to create tray"))
-                        }
-                    };
-
-                    // When tray exits, signal daemon to shut down gracefully
-                    let _ = shutdown_tx.send(());
-                    let _ = daemon_handle.await;
-
-                    result
-                });
+                run_daemon_with_tray(config, log::Level::Error, cli.background).await
             } else {
-                return runtime.block_on(async {
-                    match client::tray_client::TrayClient::new(config).await {
-                        Ok(tray) => {
-                            log::info!("Caffeinate tray client created. Click to toggle.");
-                            tray.run().await.context("Tray error")
-                        }
-                        Err(e) => {
-                            log::error!("Failed to create tray client: {}", e);
-                            Err(anyhow::anyhow!("Failed to create tray"))
-                        }
-                    }
-                });
+                run_tray_only(config, cli.background).await
             }
         }
-        Some(Commands::Cli(cli_cmd)) => {
-            // Run CLI command
-            let runtime = tokio::runtime::Builder::new_current_thread()
-                .enable_all()
-                .build()?;
-
-            return runtime.block_on(async {
-                client::cli::run_cli(cli_cmd)
-                    .await
-                    .context("CLI command failed")
-            });
-        }
+        Some(Commands::Cli(cli_cmd)) => client::cli::run_cli(cli_cmd)
+            .await
+            .context("CLI command failed"),
         None => {
             // Default: run tray client with daemon
             let mut config = AppConfig::load().context("Failed to load configuration")?;
@@ -233,52 +128,7 @@ fn main() -> anyhow::Result<()> {
             log::info!("Use 'caffeinate tray' for tray only");
             log::info!("Use 'caffeinate cli <command>' for CLI control");
 
-            // Run tray with tokio runtime
-            let runtime = tokio::runtime::Builder::new_current_thread()
-                .enable_all()
-                .build()?;
-
-            let result = runtime.block_on(async {
-                // Create shutdown channel for daemon
-                let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel();
-
-                // Start daemon in background
-                let daemon_config = config.clone();
-                let daemon_handle = tokio::spawn(async move {
-                    if let Err(e) =
-                        daemon::run_daemon_with_shutdown(daemon_config, Some(shutdown_rx)).await
-                    {
-                        log::error!("Daemon error: {}", e);
-                    }
-                });
-
-                // Give daemon time to start
-                tokio::time::sleep(tokio::time::Duration::from_millis(500)).await;
-
-                // Start tray client
-                let result = match client::tray_client::TrayClient::new(config).await {
-                    Ok(tray) => {
-                        log::info!("Caffeinate tray client created. Click to toggle.");
-                        tray.run().await.context("Tray error")
-                    }
-                    Err(e) => {
-                        log::warn!("Failed to create tray client: {}", e);
-                        log::info!("To start daemon separately: caffeinate daemon");
-                        Err(anyhow::anyhow!("Failed to create tray"))
-                    }
-                };
-
-                // When tray exits, signal daemon to shut down gracefully
-                let _ = shutdown_tx.send(());
-                let _ = daemon_handle.await;
-
-                result
-            });
-
-            // Explicitly shutdown the runtime
-            runtime.shutdown_timeout(std::time::Duration::from_secs(1));
-
-            return result;
+            run_daemon_with_tray(config, log::Level::Warn, cli.background).await
         }
     }
 }
@@ -303,5 +153,80 @@ fn apply_cli_overrides(config: &mut AppConfig, cli: &Cli) {
     }
     if let Some(timeout) = cli.timeout {
         config.behavior.auto_disable_timeout = timeout;
+    }
+}
+
+async fn run_daemon_with_tray(
+    config: AppConfig,
+    failure_level: log::Level,
+    background: bool,
+) -> anyhow::Result<()> {
+    use tokio::time::{Duration, sleep};
+
+    let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel();
+
+    let daemon_config = config.clone();
+    let daemon_handle = tokio::spawn(async move {
+        if let Err(e) = daemon::run_daemon_with_shutdown(daemon_config, Some(shutdown_rx)).await {
+            log::error!("Daemon error: {}", e);
+        }
+    });
+
+    sleep(Duration::from_millis(500)).await;
+
+    let result = start_tray(config, failure_level, background).await;
+
+    let _ = shutdown_tx.send(());
+    let _ = daemon_handle.await;
+
+    result
+}
+
+async fn run_tray_only(config: AppConfig, background: bool) -> anyhow::Result<()> {
+    start_tray(config, log::Level::Error, background).await
+}
+
+async fn start_tray(
+    config: AppConfig,
+    failure_level: log::Level,
+    background: bool,
+) -> anyhow::Result<()> {
+    if background {
+        log::info!("Running in background mode (no tray UI)");
+        // Wait for shutdown signal
+        use tokio::signal::unix::{SignalKind, signal};
+        let mut sigterm =
+            signal(SignalKind::terminate()).context("Failed to set up SIGTERM handler")?;
+        let mut sigint =
+            signal(SignalKind::interrupt()).context("Failed to set up SIGINT handler")?;
+
+        tokio::select! {
+            _ = sigterm.recv() => {
+                log::info!("Received SIGTERM");
+            }
+            _ = sigint.recv() => {
+                log::info!("Received SIGINT");
+            }
+        }
+
+        log::info!("Shutting down background mode...");
+        Ok(())
+    } else {
+        match client::tray_client::TrayClient::new(config).await {
+            Ok(tray) => {
+                log::info!("Caffeinate tray client created. Click to toggle.");
+                tray.run().await.context("Tray error")
+            }
+            Err(e) => {
+                match failure_level {
+                    log::Level::Warn => {
+                        log::warn!("Failed to create tray client: {}", e);
+                        log::info!("To start daemon separately: caffeinate daemon");
+                    }
+                    _ => log::error!("Failed to create tray client: {}", e),
+                }
+                Err(anyhow::anyhow!("Failed to create tray"))
+            }
+        }
     }
 }

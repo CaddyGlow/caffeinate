@@ -1,5 +1,6 @@
 use crate::config::AppConfig;
 use crate::tray::icons::generate_tray_icons;
+use crate::tray::menu::{PRESET_TIMEOUTS, preset_label, timeout_summary};
 use crate::utils::detect_dark_theme;
 use crate::wayland::WaylandInhibitor;
 use ksni::TrayMethods;
@@ -146,11 +147,37 @@ impl ksni::Tray for MinimalTray {
 
         let is_active = self.get_is_active();
         let current_timeout = self.get_timeout();
-        let timeout_label = if current_timeout == 0 {
-            "Timeout: None".to_string()
-        } else {
-            format!("Timeout: {} min", current_timeout)
-        };
+        let timeout_label = timeout_summary(current_timeout);
+
+        let mut timeout_items: Vec<ksni::MenuItem<Self>> = PRESET_TIMEOUTS
+            .iter()
+            .copied()
+            .map(|minutes| {
+                CheckmarkItem {
+                    label: preset_label(minutes),
+                    checked: current_timeout == minutes,
+                    activate: Box::new(move |this: &mut Self| {
+                        this.set_timeout(minutes);
+                    }),
+                    ..Default::default()
+                }
+                .into()
+            })
+            .collect();
+
+        timeout_items.push(MenuItem::Separator);
+        timeout_items.push(
+            StandardItem {
+                label: "Custom...".into(),
+                activate: Box::new(|this: &mut Self| {
+                    if let Some(minutes) = Self::prompt_custom_timeout() {
+                        this.set_timeout(minutes);
+                    }
+                }),
+                ..Default::default()
+            }
+            .into(),
+        );
 
         vec![
             StandardItem {
@@ -187,73 +214,7 @@ impl ksni::Tray for MinimalTray {
             MenuItem::Separator,
             SubMenu {
                 label: "Set Timeout".into(),
-                submenu: vec![
-                    CheckmarkItem {
-                        label: "No timeout".into(),
-                        checked: current_timeout == 0,
-                        activate: Box::new(|this: &mut Self| {
-                            this.set_timeout(0);
-                        }),
-                        ..Default::default()
-                    }
-                    .into(),
-                    CheckmarkItem {
-                        label: "15 minutes".into(),
-                        checked: current_timeout == 15,
-                        activate: Box::new(|this: &mut Self| {
-                            this.set_timeout(15);
-                        }),
-                        ..Default::default()
-                    }
-                    .into(),
-                    CheckmarkItem {
-                        label: "30 minutes".into(),
-                        checked: current_timeout == 30,
-                        activate: Box::new(|this: &mut Self| {
-                            this.set_timeout(30);
-                        }),
-                        ..Default::default()
-                    }
-                    .into(),
-                    CheckmarkItem {
-                        label: "1 hour".into(),
-                        checked: current_timeout == 60,
-                        activate: Box::new(|this: &mut Self| {
-                            this.set_timeout(60);
-                        }),
-                        ..Default::default()
-                    }
-                    .into(),
-                    CheckmarkItem {
-                        label: "2 hours".into(),
-                        checked: current_timeout == 120,
-                        activate: Box::new(|this: &mut Self| {
-                            this.set_timeout(120);
-                        }),
-                        ..Default::default()
-                    }
-                    .into(),
-                    CheckmarkItem {
-                        label: "4 hours".into(),
-                        checked: current_timeout == 240,
-                        activate: Box::new(|this: &mut Self| {
-                            this.set_timeout(240);
-                        }),
-                        ..Default::default()
-                    }
-                    .into(),
-                    MenuItem::Separator,
-                    StandardItem {
-                        label: "Custom...".into(),
-                        activate: Box::new(|this: &mut Self| {
-                            if let Some(minutes) = Self::prompt_custom_timeout() {
-                                this.set_timeout(minutes);
-                            }
-                        }),
-                        ..Default::default()
-                    }
-                    .into(),
-                ],
+                submenu: timeout_items,
                 ..Default::default()
             }
             .into(),

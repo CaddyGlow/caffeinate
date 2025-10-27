@@ -167,7 +167,7 @@ fn print_error(config: &AppConfig) {
 async fn prompt_timeout() -> Option<u64> {
     // Try zenity first
     if let Ok(output) = tokio::process::Command::new("zenity")
-        .args(&[
+        .args([
             "--entry",
             "--title=Caffeinate Timeout",
             "--text=Enter auto-disable timeout in minutes (0 to disable):",
@@ -186,7 +186,7 @@ async fn prompt_timeout() -> Option<u64> {
 
     // Try kdialog as fallback
     if let Ok(output) = tokio::process::Command::new("kdialog")
-        .args(&[
+        .args([
             "--inputbox",
             "Enter auto-disable timeout in minutes (0 to disable):",
             "30",
