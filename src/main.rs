@@ -9,6 +9,7 @@ mod minimal_tray;
 mod protocol;
 mod tray;
 mod utils;
+mod waybar;
 mod wayland;
 
 use config::AppConfig;

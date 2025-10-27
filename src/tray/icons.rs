@@ -11,37 +11,48 @@ pub fn create_icon_size(is_active: bool, is_dark_theme: bool, size: usize) -> ks
     let mut data = Vec::with_capacity(width * height * 4);
 
     for y in 0..height {
+        let fy = y as f32 + 0.5;
         for x in 0..width {
+            let fx = x as f32 + 0.5;
             let (r, g, b, a) = if is_active {
-                // Active state - coffee cup with steam
-                if is_cup_pixel(x, y, width, height) {
-                    if is_dark_theme {
-                        (255, 200, 100, 255) // Bright orange/gold for dark theme
-                    } else {
-                        (139, 69, 19, 255) // Dark brown for light theme
-                    }
-                } else if is_steam_pixel(x, y, width, height) {
-                    if is_dark_theme {
-                        (255, 255, 255, 255) // Bright white steam for dark theme
-                    } else {
-                        (128, 128, 128, 180) // Gray steam for light theme
-                    }
+                let cup_color = if is_dark_theme {
+                    (255, 205, 120, 255)
                 } else {
-                    (0, 0, 0, 0) // Transparent
+                    (166, 94, 46, 255)
+                };
+                let steam_color = if is_dark_theme {
+                    (248, 248, 248, 220)
+                } else {
+                    (180, 180, 180, 200)
+                };
+
+                if is_cup_body(fx, fy, width, height)
+                    || is_cup_base(fx, fy, width, height)
+                    || is_cup_handle(fx, fy, width, height)
+                {
+                    cup_color
+                } else if is_cup_steam(fx, fy, width, height) {
+                    steam_color
+                } else {
+                    (0, 0, 0, 0)
                 }
             } else {
-                // Inactive state - empty cup outline
-                if is_cup_outline(x, y, width, height) {
-                    if is_dark_theme {
-                        (240, 240, 240, 255) // Very light gray for dark theme
-                    } else {
-                        (64, 64, 64, 255) // Dark gray for light theme
-                    }
+                let outline_color = if is_dark_theme {
+                    (240, 240, 240, 235)
                 } else {
-                    (0, 0, 0, 0) // Transparent
+                    (80, 80, 80, 230)
+                };
+
+                if is_cup_outline(fx, fy, width, height)
+                    || is_cup_base_outline(fx, fy, width, height)
+                    || is_cup_handle_outline(fx, fy, width, height)
+                {
+                    outline_color
+                } else {
+                    (0, 0, 0, 0)
                 }
             };
-            // ksni expects ARGB32 in network byte order
+
             data.extend_from_slice(&[a, r, g, b]);
         }
     }
@@ -88,64 +99,147 @@ pub fn generate_tray_icons(config: &IconConfig, is_active: bool, is_dark: bool) 
     }
 
     vec![
-        create_icon(is_active, is_dark),
+        create_icon_size(is_active, is_dark, 256),
+        create_icon_size(is_active, is_dark, 128),
+        create_icon_size(is_active, is_dark, 96),
         create_icon_size(is_active, is_dark, 64),
         create_icon_size(is_active, is_dark, 48),
         create_icon_size(is_active, is_dark, 32),
         create_icon_size(is_active, is_dark, 24),
+        create_icon_size(is_active, is_dark, 20),
         create_icon_size(is_active, is_dark, 16),
     ]
 }
 
-fn is_cup_pixel(x: usize, y: usize, width: usize, height: usize) -> bool {
-    let scale_x = width as f32 / 128.0;
-    let scale_y = height as f32 / 128.0;
-
-    let cx = width as f32 / 2.0;
-    let cy = height as f32 / 2.0 + 8.0 * scale_y;
-    let dx = (x as f32 - cx).abs();
-    let dy = y as f32 - cy;
-
-    (dx < 32.0 * scale_x && dy > -16.0 * scale_y && dy < 24.0 * scale_y)
-        || (dy > 24.0 * scale_y && dy < 32.0 * scale_y && dx < 40.0 * scale_x)
-        || (dx > 32.0 * scale_x && dx < 48.0 * scale_x && dy > -8.0 * scale_y && dy < 8.0 * scale_y)
+fn is_cup_body(fx: f32, fy: f32, width: usize, height: usize) -> bool {
+    let w = width as f32;
+    let h = height as f32;
+    in_round_rect(fx, fy, 0.12 * w, 0.88 * w, 0.22 * h, 0.80 * h, 0.20 * w)
 }
 
-fn is_cup_outline(x: usize, y: usize, width: usize, height: usize) -> bool {
-    let scale_x = width as f32 / 128.0;
-    let scale_y = height as f32 / 128.0;
-
-    let cx = width as f32 / 2.0;
-    let cy = height as f32 / 2.0 + 8.0 * scale_y;
-    let dx = (x as f32 - cx).abs();
-    let dy = y as f32 - cy;
-
-    ((dx >= 26.0 * scale_x && dx <= 32.0 * scale_x) && dy > -16.0 * scale_y && dy < 24.0 * scale_y)
-        || (dy >= 20.0 * scale_y && dy <= 24.0 * scale_y && dx < 32.0 * scale_x)
-        || (dy >= 30.0 * scale_y && dy <= 32.0 * scale_y && dx < 40.0 * scale_x)
-        || ((dx >= 42.0 * scale_x && dx <= 48.0 * scale_x)
-            && dy > -8.0 * scale_y
-            && dy < 8.0 * scale_y)
+fn is_cup_base(fx: f32, fy: f32, width: usize, height: usize) -> bool {
+    let w = width as f32;
+    let h = height as f32;
+    fy >= 0.80 * h && fy <= 0.88 * h && fx >= 0.18 * w && fx <= 0.82 * w
 }
 
-fn is_steam_pixel(x: usize, y: usize, width: usize, height: usize) -> bool {
-    let scale_x = width as f32 / 128.0;
-    let scale_y = height as f32 / 128.0;
+fn is_cup_handle(fx: f32, fy: f32, width: usize, height: usize) -> bool {
+    let w = width as f32;
+    let h = height as f32;
+    in_ring(fx, fy, 0.90 * w, 0.52 * h, 0.30 * w, 0.15 * w)
+}
 
-    let cx = width as f32 / 2.0;
-    let cy = height as f32 / 2.0 - 24.0 * scale_y;
-    let dx = (x as f32 - cx).abs();
-    let dy = y as f32 - cy;
+fn is_cup_steam(fx: f32, fy: f32, width: usize, height: usize) -> bool {
+    let w = width as f32;
+    let h = height as f32;
+    let line1 = fy >= 0.14 * h && fy <= 0.38 * h && fx >= 0.30 * w && fx <= 0.38 * w;
+    let line2 = fy >= 0.10 * h && fy <= 0.34 * h && fx >= 0.44 * w && fx <= 0.52 * w;
+    let line3 = fy >= 0.16 * h && fy <= 0.38 * h && fx >= 0.58 * w && fx <= 0.66 * w;
+    line1 || line2 || line3
+}
 
-    (dx < 6.0 * scale_x && dy > -32.0 * scale_y && dy < 0.0 && (y % 3 == 0))
-        || (dx > 8.0 * scale_x
-            && dx < 14.0 * scale_x
-            && dy > -24.0 * scale_y
-            && dy < 8.0 * scale_y
-            && (y % 4 == 1))
-        || (dx > 16.0 * scale_x
-            && dx < 22.0 * scale_x
-            && dy > -28.0 * scale_y
-            && dy < 6.0 * scale_y
-            && (y % 3 == 2))
+fn is_cup_outline(fx: f32, fy: f32, width: usize, height: usize) -> bool {
+    let w = width as f32;
+    let h = height as f32;
+    on_round_rect(
+        fx,
+        fy,
+        0.12 * w,
+        0.88 * w,
+        0.22 * h,
+        0.80 * h,
+        0.20 * w,
+        0.070 * w,
+    )
+}
+
+fn is_cup_base_outline(fx: f32, fy: f32, width: usize, height: usize) -> bool {
+    let w = width as f32;
+    let h = height as f32;
+    let top = 0.82 * h;
+    let bottom = 0.88 * h;
+    let left = 0.18 * w;
+    let right = 0.82 * w;
+    fy >= top && fy <= bottom && (fx <= left + 0.07 * w || fx >= right - 0.07 * w)
+}
+
+fn is_cup_handle_outline(fx: f32, fy: f32, width: usize, height: usize) -> bool {
+    let w = width as f32;
+    let h = height as f32;
+    on_ring(fx, fy, 0.90 * w, 0.52 * h, 0.30 * w, 0.16 * w, 0.060 * w)
+}
+
+fn in_round_rect(
+    fx: f32,
+    fy: f32,
+    left: f32,
+    right: f32,
+    top: f32,
+    bottom: f32,
+    radius: f32,
+) -> bool {
+    if fx < left || fx > right || fy < top || fy > bottom {
+        return false;
+    }
+
+    let clamped_x = if fx < left + radius {
+        left + radius
+    } else if fx > right - radius {
+        right - radius
+    } else {
+        fx
+    };
+
+    let clamped_y = if fy < top + radius {
+        top + radius
+    } else if fy > bottom - radius {
+        bottom - radius
+    } else {
+        fy
+    };
+
+    let dx = fx - clamped_x;
+    let dy = fy - clamped_y;
+    dx * dx + dy * dy <= radius * radius
+}
+
+fn on_round_rect(
+    fx: f32,
+    fy: f32,
+    left: f32,
+    right: f32,
+    top: f32,
+    bottom: f32,
+    radius: f32,
+    thickness: f32,
+) -> bool {
+    if !in_round_rect(fx, fy, left, right, top, bottom, radius) {
+        return false;
+    }
+
+    let inner_radius = (radius - thickness).max(0.0);
+    !in_round_rect(
+        fx,
+        fy,
+        left + thickness,
+        right - thickness,
+        top + thickness,
+        bottom - thickness,
+        inner_radius,
+    )
+}
+
+fn in_ring(fx: f32, fy: f32, cx: f32, cy: f32, outer_r: f32, inner_r: f32) -> bool {
+    let dx = fx - cx;
+    let dy = fy - cy;
+    let dist2 = dx * dx + dy * dy;
+    dist2 <= outer_r * outer_r && dist2 >= inner_r * inner_r
+}
+
+fn on_ring(fx: f32, fy: f32, cx: f32, cy: f32, outer_r: f32, inner_r: f32, thickness: f32) -> bool {
+    if !in_ring(fx, fy, cx, cy, outer_r, inner_r) {
+        return false;
+    }
+
+    !in_ring(fx, fy, cx, cy, outer_r - thickness, inner_r + thickness)
 }
