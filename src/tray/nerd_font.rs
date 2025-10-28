@@ -1,4 +1,3 @@
-use fontdb::{Database, Family, Query, Stretch, Style, Weight};
 use freetype as ft;
 use log::{debug, info, warn};
 use std::path::PathBuf;
@@ -52,40 +51,30 @@ fn get_font_path_for_glyph(glyph: char, family_override: Option<&str>) -> Option
         glyph, glyph as u32
     );
 
-    let mut db = Database::new();
-    db.load_system_fonts();
-
-    // Try user-specified font first
+    // Try user-specified font first, but verify it has the glyph
     if let Some(family) = family_override {
         debug!("Trying user-specified font family: '{}'", family);
-
-        // Try fontdb first (for standard system fonts)
-        if let Some(path) = get_font_path_by_name(&db, family) {
-            info!(
-                "Successfully found configured font '{}' via fontdb at {:?}",
-                family, path
-            );
-            return Some(path);
-        }
-
-        // Try fc-match as fallback (works better with Nix and custom font paths)
-        debug!("fontdb didn't find '{}', trying fc-match", family);
         if let Some(path) = get_font_path_via_fc_match(family) {
-            info!(
-                "Successfully found configured font '{}' via fc-match at {:?}",
-                family, path
-            );
-            return Some(path);
+            // Check if this font actually has the glyph
+            if font_has_glyph(&path, glyph) {
+                info!(
+                    "Successfully found configured font '{}' at {:?}",
+                    family, path
+                );
+                return Some(path);
+            } else {
+                debug!(
+                    "Configured font '{}' doesn't have glyph '{}', trying charset fallback",
+                    family, glyph
+                );
+            }
+        } else {
+            warn!("Configured font '{}' not found, trying charset fallback", family);
         }
-
-        warn!(
-            "Configured font '{}' not found in fontdb or fc-match, trying charset fallback",
-            family
-        );
     }
 
     // Fallback 1: Try to find any font that can render this glyph using fc-match
-    // with charset matching (works better for emoji than named font families)
+    // with charset matching (works for both emoji and icon fonts)
     debug!("Trying fallback: fc-match with charset for glyph '{}'", glyph);
     if let Some(path) = get_font_path_via_fc_match_charset(glyph) {
         info!("Found font via fc-match charset at {:?}", path);
@@ -106,37 +95,19 @@ fn get_font_path_for_glyph(glyph: char, family_override: Option<&str>) -> Option
     None
 }
 
-fn get_font_path_by_name(db: &Database, family: &str) -> Option<PathBuf> {
-    let families = [Family::Name(family)];
-    let query = Query {
-        families: &families,
-        weight: Weight::NORMAL,
-        stretch: Stretch::Normal,
-        style: Style::Normal,
+/// Check if a font has a specific glyph
+fn font_has_glyph(font_path: &PathBuf, glyph: char) -> bool {
+    let library = match ft::Library::init() {
+        Ok(lib) => lib,
+        Err(_) => return false,
     };
 
-    let id = match db.query(&query) {
-        Some(id) => {
-            debug!("fontdb found font id for '{}'", family);
-            id
-        }
-        None => {
-            debug!("fontdb did not find font '{}'", family);
-            return None;
-        }
+    let face = match library.new_face(font_path, 0) {
+        Ok(face) => face,
+        Err(_) => return false,
     };
 
-    db.face_source(id)
-        .and_then(|(source, _face_index)| match source {
-            fontdb::Source::File(ref path) => {
-                debug!("Got font path from fontdb: {:?}", path);
-                Some(path.clone())
-            }
-            _ => {
-                debug!("Font source is not a file");
-                None
-            }
-        })
+    face.get_char_index(glyph as usize).map_or(false, |idx| idx != 0)
 }
 
 fn get_font_path_via_fc_match(pattern: &str) -> Option<PathBuf> {
