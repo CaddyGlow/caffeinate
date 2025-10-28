@@ -29,6 +29,7 @@
         # GTK4 dependencies only needed for icon-picker feature
         buildInputs = with pkgs; [
           openssl
+          freetype
         ];
 
         # Base package without icon-picker
