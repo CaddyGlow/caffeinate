@@ -1,7 +1,7 @@
 pub mod icon_cache;
 pub mod icons;
 pub mod menu;
-mod nerd_font;
+mod font_renderer;
 pub mod system_tray;
 
 #[allow(unused_imports)]

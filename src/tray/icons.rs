@@ -129,7 +129,7 @@ async fn generate_font_icons(
                 }
 
                 // Try to render the glyph
-                if let Some(icons) = super::nerd_font::render_glyph_pixmaps(
+                if let Some(icons) = super::font_renderer::render_glyph_pixmaps(
                     ch,
                     theme == "dark",
                     Some(&font_name),
