@@ -8,7 +8,8 @@ use tokio::sync::Mutex;
 use crate::client::dbus_client::DbusClient;
 use crate::config::AppConfig;
 use crate::error::{CaffeinateError, Result};
-use crate::tray::icons::generate_tray_icons;
+use crate::tray::icon_cache::IconCache;
+use crate::tray::icons::{generate_tray_icons, generate_tray_icons_cached};
 use crate::tray::menu::{PRESET_TIMEOUTS, preset_label, timeout_summary};
 use crate::utils::detect_dark_theme;
 
@@ -17,14 +18,15 @@ struct UiState {
     is_active: bool,
     config: AppConfig,
     connected: bool,
+    cached_icons: Vec<ksni::Icon>,
 }
 
 impl UiState {
     fn is_dark_theme(&self) -> bool {
-        if self.config.theme.force_dark {
+        if self.config.icons.embedded.force_dark {
             return true;
         }
-        if self.config.theme.auto_detect {
+        if self.config.icons.embedded.auto_detect {
             return detect_dark_theme();
         }
         false
@@ -42,6 +44,7 @@ struct TrayInner {
 pub struct TrayClient {
     ui_state: Arc<RwLock<UiState>>,
     inner: Arc<Mutex<TrayInner>>,
+    icon_cache: Arc<IconCache>,
 }
 
 impl TrayClient {
@@ -68,10 +71,29 @@ impl TrayClient {
             }
         }
 
+        let icon_cache = Arc::new(IconCache::new());
+
+        // Pre-generate initial icons
+        let is_dark = if config.icons.embedded.force_dark {
+            true
+        } else if config.icons.embedded.auto_detect {
+            detect_dark_theme()
+        } else {
+            false
+        };
+
+        let cached_icons = generate_tray_icons_cached(&config.icons, &icon_cache, is_active, is_dark)
+            .await
+            .unwrap_or_else(|e| {
+                log::warn!("Failed to generate icons: {}; using fallback", e);
+                generate_tray_icons(&config.icons, is_active, is_dark)
+            });
+
         let ui_state = Arc::new(RwLock::new(UiState {
             is_active,
             config,
             connected,
+            cached_icons,
         }));
 
         let inner = Arc::new(Mutex::new(TrayInner {
@@ -80,10 +102,14 @@ impl TrayClient {
         }));
 
         if let Some(client) = dbus_client {
-            Self::start_signal_listener(ui_state.clone(), inner.clone(), client).await;
+            Self::start_signal_listener(ui_state.clone(), inner.clone(), client, icon_cache.clone()).await;
         }
 
-        let tray = Self { ui_state, inner };
+        let tray = Self {
+            ui_state,
+            inner,
+            icon_cache,
+        };
 
         // Start config watcher
         tray.start_config_watcher();
@@ -94,6 +120,7 @@ impl TrayClient {
     fn start_config_watcher(&self) {
         let ui_state = self.ui_state.clone();
         let inner = self.inner.clone();
+        let icon_cache = self.icon_cache.clone();
 
         match crate::config::spawn_config_watcher() {
             Ok(mut config_rx) => {
@@ -102,9 +129,23 @@ impl TrayClient {
                     while let Some(new_config) = config_rx.recv().await {
                         log::info!("Config file changed, reloading tray configuration");
 
+                        // Regenerate icons with new config
+                        let (is_active, is_dark) = {
+                            let ui = ui_state.read();
+                            (ui.is_active, ui.is_dark_theme())
+                        };
+
+                        let icons = generate_tray_icons_cached(&new_config.icons, &icon_cache, is_active, is_dark)
+                            .await
+                            .unwrap_or_else(|e| {
+                                log::warn!("Failed to generate icons: {}; using fallback", e);
+                                generate_tray_icons(&new_config.icons, is_active, is_dark)
+                            });
+
                         {
                             let mut ui = ui_state.write();
                             ui.config = new_config;
+                            ui.cached_icons = icons;
                         }
 
                         // Refresh tray icon and menu
@@ -125,6 +166,7 @@ impl TrayClient {
         ui_state: Arc<RwLock<UiState>>,
         inner: Arc<Mutex<TrayInner>>,
         client: DbusClient,
+        icon_cache: Arc<IconCache>,
     ) {
         let proxy = client.proxy();
 
@@ -160,10 +202,24 @@ impl TrayClient {
                     Some(signal) = state_stream.next() => {
                         match signal.args() {
                             Ok(args) => {
+                                // Regenerate icons for new state
+                                let (config, is_dark) = {
+                                    let ui = ui_for_task.read();
+                                    (ui.config.clone(), ui.is_dark_theme())
+                                };
+
+                                let icons = generate_tray_icons_cached(&config.icons, &icon_cache, args.active, is_dark)
+                                    .await
+                                    .unwrap_or_else(|e| {
+                                        log::warn!("Failed to generate icons: {}; using fallback", e);
+                                        generate_tray_icons(&config.icons, args.active, is_dark)
+                                    });
+
                                 {
                                     let mut ui = ui_for_task.write();
                                     ui.is_active = args.active;
                                     ui.connected = true;
+                                    ui.cached_icons = icons;
                                 }
 
                                 if let Some(handle) = TrayClient::current_tray_handle(inner_for_task.clone()).await {
@@ -265,6 +321,7 @@ impl TrayClient {
                     self.ui_state.clone(),
                     self.inner.clone(),
                     client.clone(),
+                    self.icon_cache.clone(),
                 )
                 .await;
 
@@ -540,23 +597,28 @@ impl Tray for TrayClient {
     fn icon_name(&self) -> String {
         let snapshot = self.snapshot();
 
-        if snapshot.config.icons.use_nerd_font {
-            if snapshot.is_active {
-                snapshot.config.icons.active.clone()
-            } else {
-                snapshot.config.icons.inactive.clone()
-            }
-        } else if snapshot.is_active {
-            snapshot.config.icons.system_active.clone()
+        // Get the appropriate icon definition
+        let icon_def = if snapshot.is_active {
+            &snapshot.config.icons.active
         } else {
-            snapshot.config.icons.system_inactive.clone()
-        }
+            &snapshot.config.icons.inactive
+        };
+
+        // If a freedesktop icon name is provided, use it
+        // Otherwise, use a generic name
+        icon_def.name.clone().unwrap_or_else(|| {
+            if snapshot.is_active {
+                "caffeine-on".into()
+            } else {
+                "caffeine-off".into()
+            }
+        })
     }
 
     fn icon_pixmap(&self) -> Vec<ksni::Icon> {
+        // Return pre-generated cached icons
         let snapshot = self.snapshot();
-        let is_dark = snapshot.is_dark_theme();
-        generate_tray_icons(&snapshot.config.icons, snapshot.is_active, is_dark)
+        snapshot.cached_icons.clone()
     }
 
     fn menu(&self) -> Vec<ksni::MenuItem<Self>> {

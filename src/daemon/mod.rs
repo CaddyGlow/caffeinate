@@ -84,34 +84,40 @@ pub async fn run_daemon_with_shutdown(
     });
 
     // Spawn hotkey listener if enabled
-    let mut hotkey_handle = if config.hotkey.enabled {
-        log::info!("Global hotkey is enabled");
-        match crate::wayland::spawn_hotkey_listener(config.hotkey.clone()).await {
-            Ok((control, listener_task, mut toggle_rx)) => {
-                let (toggle_done_tx, toggle_done_rx) = oneshot::channel();
-                let state = state.clone();
-                let toggle_task = tokio::spawn(async move {
-                    while toggle_rx.recv().await.is_some() {
-                        log::info!("Global hotkey triggered, toggling inhibitor");
-                        if let Err(e) = state.toggle().await {
-                            log::error!("Failed to toggle inhibitor: {}", e);
+    let mut hotkey_handle = if config.hotkey.enabled && config.hotkey.toggle.is_some() {
+        let toggle_action = config.hotkey.toggle.as_ref().unwrap();
+        if toggle_action.enabled {
+            log::info!("Global hotkey is enabled");
+            match crate::wayland::spawn_hotkey_listener(toggle_action.clone()).await {
+                Ok((control, listener_task, mut toggle_rx)) => {
+                    let (toggle_done_tx, toggle_done_rx) = oneshot::channel();
+                    let state = state.clone();
+                    let toggle_task = tokio::spawn(async move {
+                        while toggle_rx.recv().await.is_some() {
+                            log::info!("Global hotkey triggered, toggling inhibitor");
+                            if let Err(e) = state.toggle().await {
+                                log::error!("Failed to toggle inhibitor: {}", e);
+                            }
                         }
-                    }
 
-                    let _ = toggle_done_tx.send(());
-                });
-                Some(HotkeyHandles {
-                    control,
-                    listener_task,
-                    toggle_task,
-                    toggle_done: Some(toggle_done_rx),
-                })
+                        let _ = toggle_done_tx.send(());
+                    });
+                    Some(HotkeyHandles {
+                        control,
+                        listener_task,
+                        toggle_task,
+                        toggle_done: Some(toggle_done_rx),
+                    })
+                }
+                Err(e) => {
+                    log::warn!("Failed to initialize hotkey listener: {}", e);
+                    log::warn!("Continuing without global hotkey support");
+                    None
+                }
             }
-            Err(e) => {
-                log::warn!("Failed to initialize hotkey listener: {}", e);
-                log::warn!("Continuing without global hotkey support");
-                None
-            }
+        } else {
+            log::info!("Hotkey toggle action is disabled");
+            None
         }
     } else {
         log::info!("Global hotkey is disabled");

@@ -173,10 +173,10 @@ impl DaemonState {
                 config.behavior.auto_disable_timeout = t;
             }
             if let Some(fd) = force_dark {
-                config.theme.force_dark = fd;
+                config.icons.embedded.force_dark = fd;
             }
             if let Some(ad) = auto_detect_theme {
-                config.theme.auto_detect = ad;
+                config.icons.embedded.auto_detect = ad;
             }
             if let Some(sn) = show_notifications {
                 config.behavior.show_notifications = sn;

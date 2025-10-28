@@ -1,3 +1,4 @@
+pub mod icon_cache;
 pub mod icons;
 pub mod menu;
 mod nerd_font;

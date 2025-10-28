@@ -125,10 +125,10 @@ impl SystemTray {
     }
 
     fn get_is_dark_theme(&self) -> bool {
-        if self.config.theme.force_dark {
+        if self.config.icons.embedded.force_dark {
             return true;
         }
-        if self.config.theme.auto_detect {
+        if self.config.icons.embedded.auto_detect {
             return detect_dark_theme();
         }
         false

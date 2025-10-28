@@ -127,11 +127,21 @@ async fn handle_action(action: &str) -> Result<()> {
 
 /// Print status in Waybar JSON format
 fn print_status(config: &AppConfig, active: bool, timeout: u64) {
-    let icon = if active {
+    let icon_def = if active {
         &config.icons.active
     } else {
         &config.icons.inactive
     };
+
+    // Extract icon text for waybar - use value for font source, or fallback
+    let icon_text = icon_def.value.clone().unwrap_or_else(|| {
+        // Fallback to default icons if no value specified
+        if active {
+            "☕".to_string()
+        } else {
+            "💤".to_string()
+        }
+    });
 
     let class = if active { "active" } else { "inactive" };
 
@@ -145,7 +155,7 @@ fn print_status(config: &AppConfig, active: bool, timeout: u64) {
         "Caffeinate: Inactive".to_string()
     };
 
-    let output = WaybarOutput::new(icon.clone(), tooltip, class.to_string())
+    let output = WaybarOutput::new(icon_text, tooltip, class.to_string())
         .with_alt(if active { "active" } else { "inactive" }.to_string());
 
     output.print();
@@ -153,8 +163,11 @@ fn print_status(config: &AppConfig, active: bool, timeout: u64) {
 
 /// Print error state
 fn print_error(config: &AppConfig) {
+    // Extract icon text for error state - use inactive icon value or fallback
+    let icon_text = config.icons.inactive.value.clone().unwrap_or_else(|| "💤".to_string());
+
     let output = WaybarOutput::new(
-        config.icons.inactive.clone(),
+        icon_text,
         "Caffeinate: Daemon not running".to_string(),
         "error".to_string(),
     )

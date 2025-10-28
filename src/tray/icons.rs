@@ -1,5 +1,8 @@
-use crate::config::settings::IconConfig;
+use crate::config::settings::{IconDefinition, IconSource, IconsConfig};
+use crate::error::Result;
+use crate::tray::icon_cache::IconCache;
 use log::warn;
+use std::path::Path;
 
 pub fn create_icon_size(is_active: bool, is_dark_theme: bool, size: usize) -> ksni::Icon {
     let width = size;
@@ -60,40 +63,163 @@ pub fn create_icon_size(is_active: bool, is_dark_theme: bool, size: usize) -> ks
     }
 }
 
-pub fn generate_tray_icons(config: &IconConfig, is_active: bool, is_dark: bool) -> Vec<ksni::Icon> {
-    if config.use_nerd_font {
-        let glyph_str = if is_active {
-            config.active.as_str()
-        } else {
-            config.inactive.as_str()
-        };
+/// Generate tray icons for the given state using the new config structure
+pub async fn generate_tray_icons_cached(
+    config: &IconsConfig,
+    cache: &IconCache,
+    is_active: bool,
+    is_dark: bool,
+) -> Result<Vec<ksni::Icon>> {
+    let icon_def = if is_active {
+        &config.active
+    } else {
+        &config.inactive
+    };
 
-        let mut chars = glyph_str.chars();
-        if let Some(ch) = chars.next() {
-            if chars.next().is_some() {
-                warn!(
-                    "Nerd Font icon string '{}' contains multiple characters; using the first one",
-                    glyph_str
-                );
-            }
+    // Validate the icon definition
+    icon_def.validate()?;
 
-            if let Some(icons) = super::nerd_font::render_glyph_pixmaps(
-                ch,
-                is_dark,
-                config.nerd_font_family.as_deref(),
-            ) {
-                return icons;
-            } else {
-                warn!(
-                    "Failed to render Nerd Font glyph '{}' (family: {:?}); falling back to built-in icon",
-                    glyph_str, config.nerd_font_family
-                );
-            }
-        } else {
-            warn!("Nerd Font icon string is empty; falling back to built-in icon");
+    // Get the theme name for caching
+    let theme = if is_dark { "dark" } else { "light" };
+    let state = if is_active { "active" } else { "inactive" };
+
+    match icon_def.get_source()? {
+        IconSource::Font => {
+            generate_font_icons(icon_def, &config.font.font_name, cache, state, theme).await
+        }
+        IconSource::File => {
+            generate_file_icons(icon_def, cache, state, theme).await
+        }
+        IconSource::Embedded => {
+            generate_embedded_icons(cache, is_active, is_dark, state, theme).await
         }
     }
+}
 
+/// Generate font-based icons
+async fn generate_font_icons(
+    icon_def: &IconDefinition,
+    default_font: &str,
+    cache: &IconCache,
+    state: &str,
+    theme: &str,
+) -> Result<Vec<ksni::Icon>> {
+    let value = icon_def.value.as_ref().ok_or_else(|| {
+        crate::error::CaffeinateError::Config {
+            message: "Font source requires 'value' field".into(),
+        }
+    })?;
+
+    let font_name = icon_def.get_font_name(default_font);
+
+    // Build cache key
+    let cache_key = IconCache::build_key("font", state, 0, theme, Some(&font_name));
+
+    // Try to get from cache or generate
+    let icons = cache
+        .get_or_generate(cache_key.clone(), || {
+            // Extract the first character
+            let mut chars = value.chars();
+            if let Some(ch) = chars.next() {
+                if chars.next().is_some() {
+                    warn!(
+                        "Font icon string '{}' contains multiple characters; using the first one",
+                        value
+                    );
+                }
+
+                // Try to render the glyph
+                if let Some(icons) = super::nerd_font::render_glyph_pixmaps(
+                    ch,
+                    theme == "dark",
+                    Some(&font_name),
+                ) {
+                    // Convert Vec<ksni::Icon> to Vec<u8> for caching
+                    Ok(serialize_icons(&icons))
+                } else {
+                    warn!(
+                        "Failed to render font glyph '{}' (font: {}); falling back to embedded icon",
+                        value, font_name
+                    );
+                    // Fall back to embedded
+                    let icons = generate_embedded_icons_sync(state == "active", theme == "dark");
+                    Ok(serialize_icons(&icons))
+                }
+            } else {
+                warn!("Font icon value is empty; falling back to embedded icon");
+                let icons = generate_embedded_icons_sync(state == "active", theme == "dark");
+                Ok(serialize_icons(&icons))
+            }
+        })
+        .await?;
+
+    Ok(deserialize_icons(&icons))
+}
+
+/// Generate file-based icons
+async fn generate_file_icons(
+    icon_def: &IconDefinition,
+    cache: &IconCache,
+    state: &str,
+    theme: &str,
+) -> Result<Vec<ksni::Icon>> {
+    let path = icon_def.get_file_path().ok_or_else(|| {
+        crate::error::CaffeinateError::Config {
+            message: "File source requires 'path' field".into(),
+        }
+    })?;
+
+    // Check if file needs reloading
+    let should_reload = cache.should_reload_file(&path).await.unwrap_or(true);
+
+    // Build cache key with file path
+    let cache_key = IconCache::build_key("file", state, 0, theme, Some(&path.to_string_lossy()));
+
+    if should_reload {
+        cache.invalidate(&cache_key).await;
+        cache.update_file_mtime(path.clone()).await?;
+    }
+
+    // Try to get from cache or generate
+    let icons = cache
+        .get_or_generate(cache_key.clone(), || {
+            // Load the image file
+            load_image_file(&path).or_else(|e| {
+                warn!("Failed to load image file {}: {}; falling back to embedded icon", path.display(), e);
+                // Fall back to embedded
+                let icons = generate_embedded_icons_sync(state == "active", theme == "dark");
+                Ok(serialize_icons(&icons))
+            })
+        })
+        .await?;
+
+    Ok(deserialize_icons(&icons))
+}
+
+/// Generate embedded icons (built-in coffee cup)
+async fn generate_embedded_icons(
+    cache: &IconCache,
+    is_active: bool,
+    is_dark: bool,
+    state: &str,
+    theme: &str,
+) -> Result<Vec<ksni::Icon>> {
+    // Build cache key
+    let cache_key = IconCache::build_key("embedded", state, 0, theme, None);
+
+    // Try to get from cache or generate
+    let icons = cache
+        .get_or_generate(cache_key.clone(), || {
+            let icons = generate_embedded_icons_sync(is_active, is_dark);
+            Ok(serialize_icons(&icons))
+        })
+        .await?;
+
+    Ok(deserialize_icons(&icons))
+}
+
+/// Generate embedded icons synchronously (for fallback)
+fn generate_embedded_icons_sync(is_active: bool, is_dark: bool) -> Vec<ksni::Icon> {
     vec![
         create_icon_size(is_active, is_dark, 256),
         create_icon_size(is_active, is_dark, 128),
@@ -105,6 +231,92 @@ pub fn generate_tray_icons(config: &IconConfig, is_active: bool, is_dark: bool) 
         create_icon_size(is_active, is_dark, 20),
         create_icon_size(is_active, is_dark, 16),
     ]
+}
+
+/// Load an image file and convert to ksni icons
+fn load_image_file(path: &Path) -> Result<Vec<u8>> {
+    use image::GenericImageView;
+
+    // Load the image
+    let img = image::open(path).map_err(|e| crate::error::CaffeinateError::Config {
+        message: format!("Failed to load image file: {}", e),
+    })?;
+
+    // Generate icons at multiple sizes
+    let sizes = vec![256, 128, 96, 64, 48, 32, 24, 20, 16];
+    let mut icons = Vec::new();
+
+    for size in sizes {
+        // Resize the image
+        let resized = img.resize_exact(size, size, image::imageops::FilterType::Lanczos3);
+
+        // Convert to ARGB format for ksni
+        let mut data = Vec::with_capacity((size * size * 4) as usize);
+
+        for (_x, _y, pixel) in resized.pixels() {
+            let rgba = pixel.0;
+            // ksni expects ARGB format
+            data.push(rgba[3]); // Alpha
+            data.push(rgba[0]); // Red
+            data.push(rgba[1]); // Green
+            data.push(rgba[2]); // Blue
+        }
+
+        icons.push(ksni::Icon {
+            width: size as i32,
+            height: size as i32,
+            data,
+        });
+    }
+
+    Ok(serialize_icons(&icons))
+}
+
+/// Serializable representation of ksni::Icon
+#[derive(serde::Serialize, serde::Deserialize)]
+struct SerializableIcon {
+    width: i32,
+    height: i32,
+    data: Vec<u8>,
+}
+
+impl From<&ksni::Icon> for SerializableIcon {
+    fn from(icon: &ksni::Icon) -> Self {
+        Self {
+            width: icon.width,
+            height: icon.height,
+            data: icon.data.clone(),
+        }
+    }
+}
+
+impl From<SerializableIcon> for ksni::Icon {
+    fn from(icon: SerializableIcon) -> Self {
+        Self {
+            width: icon.width,
+            height: icon.height,
+            data: icon.data,
+        }
+    }
+}
+
+/// Serialize a vector of icons to bytes for caching
+fn serialize_icons(icons: &[ksni::Icon]) -> Vec<u8> {
+    let serializable: Vec<SerializableIcon> = icons.iter().map(SerializableIcon::from).collect();
+    bincode::serialize(&serializable).unwrap_or_else(|_| Vec::new())
+}
+
+/// Deserialize bytes back to icons
+fn deserialize_icons(data: &[u8]) -> Vec<ksni::Icon> {
+    bincode::deserialize::<Vec<SerializableIcon>>(data)
+        .map(|icons| icons.into_iter().map(ksni::Icon::from).collect())
+        .unwrap_or_else(|_| Vec::new())
+}
+
+/// Legacy function for backward compatibility (will be removed later)
+pub fn generate_tray_icons(_config: &IconsConfig, is_active: bool, is_dark: bool) -> Vec<ksni::Icon> {
+    // For now, just use embedded icons without cache
+    generate_embedded_icons_sync(is_active, is_dark)
 }
 
 fn is_cup_body(fx: f32, fy: f32, width: usize, height: usize) -> bool {

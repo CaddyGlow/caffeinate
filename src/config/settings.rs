@@ -1,13 +1,14 @@
 use crate::error::{CaffeinateError, Result};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
+use std::str::FromStr;
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
 pub struct AppConfig {
+    #[serde(default = "default_version")]
+    pub version: u32,
     #[serde(default)]
-    pub icons: IconConfig,
-    #[serde(default)]
-    pub theme: ThemeConfig,
+    pub icons: IconsConfig,
     #[serde(default)]
     pub behavior: BehaviorConfig,
     #[serde(default)]
@@ -15,23 +16,38 @@ pub struct AppConfig {
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
-pub struct IconConfig {
-    #[serde(default = "default_active_icon")]
-    pub active: String,
-    #[serde(default = "default_inactive_icon")]
-    pub inactive: String,
+pub struct IconsConfig {
     #[serde(default)]
-    pub use_nerd_font: bool,
-    #[serde(default = "default_system_active_icon")]
-    pub system_active: String,
-    #[serde(default = "default_system_inactive_icon")]
-    pub system_inactive: String,
+    pub font: IconFontDefaults,
+    #[serde(default = "default_icon_active")]
+    pub active: IconDefinition,
+    #[serde(default = "default_icon_inactive")]
+    pub inactive: IconDefinition,
     #[serde(default)]
-    pub nerd_font_family: Option<String>,
+    pub embedded: EmbeddedIconConfig,
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
-pub struct ThemeConfig {
+pub struct IconFontDefaults {
+    #[serde(default = "default_font_name")]
+    pub font_name: String,
+}
+
+#[derive(Debug, Serialize, Deserialize, Clone)]
+pub struct IconDefinition {
+    pub source: String, // "embedded", "file", or "font"
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>, // For file source
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>, // Freedesktop icon name (fallback)
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub value: Option<String>, // For font source (the glyph/character)
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub font_name: Option<String>, // Override default font
+}
+
+#[derive(Debug, Serialize, Deserialize, Clone)]
+pub struct EmbeddedIconConfig {
     #[serde(default = "default_auto_detect")]
     pub auto_detect: bool,
     #[serde(default)]
@@ -50,6 +66,14 @@ pub struct BehaviorConfig {
 pub struct HotkeyConfig {
     #[serde(default)]
     pub enabled: bool,
+    #[serde(default)]
+    pub toggle: Option<HotkeyAction>,
+}
+
+#[derive(Debug, Serialize, Deserialize, Clone)]
+pub struct HotkeyAction {
+    #[serde(default = "default_true")]
+    pub enabled: bool,
     #[serde(default = "default_hotkey_id")]
     pub id: String,
     #[serde(default = "default_hotkey_app_id")]
@@ -60,21 +84,112 @@ pub struct HotkeyConfig {
     pub trigger_description: String,
 }
 
+// IconSource enum for type-safe source handling
+#[derive(Debug, Clone, PartialEq)]
+pub enum IconSource {
+    Embedded,
+    File,
+    Font,
+}
+
+impl FromStr for IconSource {
+    type Err = CaffeinateError;
+
+    fn from_str(s: &str) -> Result<Self> {
+        match s.to_lowercase().as_str() {
+            "embedded" => Ok(IconSource::Embedded),
+            "file" => Ok(IconSource::File),
+            "font" => Ok(IconSource::Font),
+            _ => Err(CaffeinateError::Config {
+                message: format!("Invalid icon source: {}. Must be 'embedded', 'file', or 'font'", s),
+            }),
+        }
+    }
+}
+
+impl IconDefinition {
+    /// Parse the source field into an enum for easier matching
+    pub fn get_source(&self) -> Result<IconSource> {
+        IconSource::from_str(&self.source)
+    }
+
+    /// Check if this icon definition uses embedded source
+    pub fn is_embedded(&self) -> bool {
+        self.source.to_lowercase() == "embedded"
+    }
+
+    /// Check if this icon definition uses file source
+    pub fn is_file(&self) -> bool {
+        self.source.to_lowercase() == "file"
+    }
+
+    /// Check if this icon definition uses font source
+    pub fn is_font(&self) -> bool {
+        self.source.to_lowercase() == "font"
+    }
+
+    /// Get the font name to use (either override or default)
+    pub fn get_font_name(&self, default_font: &str) -> String {
+        self.font_name.clone().unwrap_or_else(|| default_font.to_string())
+    }
+
+    /// Get the full path for file-based icons
+    pub fn get_file_path(&self) -> Option<PathBuf> {
+        self.path.as_ref().map(PathBuf::from)
+    }
+
+    /// Validate the icon definition based on its source
+    pub fn validate(&self) -> Result<()> {
+        match self.get_source()? {
+            IconSource::File => {
+                if self.path.is_none() {
+                    return Err(CaffeinateError::Config {
+                        message: "File source requires 'path' field".into(),
+                    });
+                }
+            }
+            IconSource::Font => {
+                if self.value.is_none() {
+                    return Err(CaffeinateError::Config {
+                        message: "Font source requires 'value' field (the glyph/character)".into(),
+                    });
+                }
+            }
+            IconSource::Embedded => {
+                // Embedded doesn't require additional fields
+            }
+        }
+        Ok(())
+    }
+}
+
 // Default value functions for serde
-fn default_active_icon() -> String {
-    "☕".into()
+fn default_version() -> u32 {
+    1
 }
 
-fn default_inactive_icon() -> String {
-    "💤".into()
+fn default_font_name() -> String {
+    "monospace".into() // System default monospace font
 }
 
-fn default_system_active_icon() -> String {
-    "caffeine-on".into()
+fn default_icon_active() -> IconDefinition {
+    IconDefinition {
+        source: "embedded".into(),
+        path: None,
+        name: Some("caffeine-on".into()), // Freedesktop fallback
+        value: None,
+        font_name: None,
+    }
 }
 
-fn default_system_inactive_icon() -> String {
-    "caffeine-off".into()
+fn default_icon_inactive() -> IconDefinition {
+    IconDefinition {
+        source: "embedded".into(),
+        path: None,
+        name: Some("caffeine-off".into()), // Freedesktop fallback
+        value: None,
+        font_name: None,
+    }
 }
 
 fn default_auto_detect() -> bool {
@@ -82,6 +197,10 @@ fn default_auto_detect() -> bool {
 }
 
 fn default_show_notifications() -> bool {
+    true
+}
+
+fn default_true() -> bool {
     true
 }
 
@@ -104,28 +223,34 @@ fn default_hotkey_trigger_description() -> String {
 impl Default for AppConfig {
     fn default() -> Self {
         Self {
-            icons: IconConfig::default(),
-            theme: ThemeConfig::default(),
+            version: default_version(),
+            icons: IconsConfig::default(),
             behavior: BehaviorConfig::default(),
             hotkey: HotkeyConfig::default(),
         }
     }
 }
 
-impl Default for IconConfig {
+impl Default for IconsConfig {
     fn default() -> Self {
         Self {
-            active: default_active_icon(),
-            inactive: default_inactive_icon(),
-            use_nerd_font: false,
-            system_active: default_system_active_icon(),
-            system_inactive: default_system_inactive_icon(),
-            nerd_font_family: None,
+            font: IconFontDefaults::default(),
+            active: default_icon_active(),
+            inactive: default_icon_inactive(),
+            embedded: EmbeddedIconConfig::default(),
         }
     }
 }
 
-impl Default for ThemeConfig {
+impl Default for IconFontDefaults {
+    fn default() -> Self {
+        Self {
+            font_name: default_font_name(),
+        }
+    }
+}
+
+impl Default for EmbeddedIconConfig {
     fn default() -> Self {
         Self {
             auto_detect: default_auto_detect(),
@@ -147,6 +272,15 @@ impl Default for HotkeyConfig {
     fn default() -> Self {
         Self {
             enabled: false,
+            toggle: Some(HotkeyAction::default()),
+        }
+    }
+}
+
+impl Default for HotkeyAction {
+    fn default() -> Self {
+        Self {
+            enabled: default_true(),
             id: default_hotkey_id(),
             app_id: default_hotkey_app_id(),
             description: default_hotkey_description(),

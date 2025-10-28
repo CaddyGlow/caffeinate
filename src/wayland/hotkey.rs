@@ -1,4 +1,4 @@
-use crate::config::settings::HotkeyConfig;
+use crate::config::settings::HotkeyAction;
 use crate::error::{CaffeinateError, Result};
 use rustix::event::{PollFd, PollFlags, poll};
 use std::sync::Arc;
@@ -42,7 +42,7 @@ struct AppData {
 }
 
 impl HotkeyListener {
-    pub fn new(config: &HotkeyConfig) -> Result<(Self, mpsc::UnboundedReceiver<()>)> {
+    pub fn new(config: &HotkeyAction) -> Result<(Self, mpsc::UnboundedReceiver<()>)> {
         let connection =
             Connection::connect_to_env().map_err(CaffeinateError::WaylandConnection)?;
 
@@ -197,7 +197,7 @@ impl Dispatch<HyprlandGlobalShortcutV1, ()> for AppData {
 /// Spawn the hotkey listener in a background task
 /// Returns the blocking task handle and a receiver that emits toggle events.
 pub async fn spawn_hotkey_listener(
-    config: HotkeyConfig,
+    config: HotkeyAction,
 ) -> Result<(
     HotkeyControl,
     tokio::task::JoinHandle<()>,

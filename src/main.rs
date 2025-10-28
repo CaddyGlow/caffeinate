@@ -153,21 +153,28 @@ async fn main() -> anyhow::Result<()> {
 
 fn apply_cli_overrides(config: &mut AppConfig, cli: &Cli) {
     if cli.dark {
-        config.theme.force_dark = true;
-        config.theme.auto_detect = false;
+        config.icons.embedded.force_dark = true;
+        config.icons.embedded.auto_detect = false;
     }
     if cli.light {
-        config.theme.force_dark = false;
-        config.theme.auto_detect = false;
+        config.icons.embedded.force_dark = false;
+        config.icons.embedded.auto_detect = false;
     }
     if cli.use_pixmap {
-        config.icons.use_nerd_font = false;
+        // --use-pixmap flag is deprecated, but for backward compatibility
+        // we switch to embedded icons
+        config.icons.active.source = "embedded".to_string();
+        config.icons.inactive.source = "embedded".to_string();
     }
     if let Some(ref icon) = cli.icon_active {
-        config.icons.active = icon.clone();
+        // CLI icon overrides set to font source
+        config.icons.active.source = "font".to_string();
+        config.icons.active.value = Some(icon.clone());
     }
     if let Some(ref icon) = cli.icon_inactive {
-        config.icons.inactive = icon.clone();
+        // CLI icon overrides set to font source
+        config.icons.inactive.source = "font".to_string();
+        config.icons.inactive.value = Some(icon.clone());
     }
     if let Some(timeout) = cli.timeout {
         config.behavior.auto_disable_timeout = timeout;
