@@ -35,7 +35,13 @@ impl DaemonState {
     /// Returns (DaemonState, timeout_receiver, state_change_receiver)
     /// - timeout_receiver: receives notifications when timeout triggers
     /// - state_change_receiver: receives notifications when state changes (true=active, false=inactive)
-    pub fn new(config: AppConfig) -> Result<(Self, mpsc::UnboundedReceiver<()>, mpsc::UnboundedReceiver<bool>)> {
+    pub fn new(
+        config: AppConfig,
+    ) -> Result<(
+        Self,
+        mpsc::UnboundedReceiver<()>,
+        mpsc::UnboundedReceiver<bool>,
+    )> {
         let inhibitor = WaylandInhibitor::new()?;
         let (timeout_tx, timeout_rx) = mpsc::unbounded_channel();
         let (state_change_tx, state_change_rx) = mpsc::unbounded_channel();
